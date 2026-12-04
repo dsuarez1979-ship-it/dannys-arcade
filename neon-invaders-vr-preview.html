@@ -42,6 +42,13 @@
     min-height:56px; width:min(100%, 340px);
   }
   #vrBtn:disabled { opacity:.55; cursor:wait; }
+  /* FQ1: perf-log export button — small outlined button, visually quieter
+     than ENTER VR (it is a diagnostics action, not the main call to action). */
+  #exportPerfBtn {
+    margin-top:10px; cursor:pointer; font-size:13px; letter-spacing:1px;
+    background:rgba(10,16,38,.72); color:#bfeaff; border:1px solid #27e8ff; border-radius:8px;
+    padding:10px 18px; min-height:44px;
+  }
   #status { margin-top:14px; font-size:13px; color:#ffd319; min-height:18px; }
   #hud {
     /* Shared arcade scoreboard cell (desktop form): small dark translucent
@@ -70,10 +77,14 @@
   @media (max-width:520px) {
     #hud { font-size:12px; }
   }
+
+  #vrBtn, #startBtn { max-inline-size: 100%; min-block-size: 44px; margin-inline: auto; }
+  #vrBtn:focus-visible, #startBtn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 </style>
 <script type="importmap">
 { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
 </script>
+<meta name="arcade-revision" content="CR1-preview">
 </head>
 <body>
 
@@ -90,7 +101,10 @@
     <p class="small">You start with the base bolt only. Floating pickups — shoot them to collect: Spread Shot, Twin Laser, Rail Beam, Seeker Missiles, Spartan Laser, Fire Rate, Shield Layers, Cannon Power, Move Speed. One weapon at a time — a new weapon replaces the one you have. Upgrades stack forever, no caps. Flyers lunge at you about every 2 seconds, and every wave gets harder. Asteroids drift around you and shooting stars cross the sky — pure scenery.</p>
     <p class="small">No headset handy? Desktop preview works too — mouse aims, A/D or mouse slides the cannon, click / Space fires, M mutes, P pauses, R restarts.</p>
     <p class="small" id="perfLast" style="color:#9fd8ff">Performance: no session logged yet.</p>
+    <p class="small" id="perfLive" style="color:#9fd8ff">Build NEON-FQ1-20261116 · no frames recorded yet.</p>
     <p class="small">Session performance (frame times + degraded state) is logged locally on this device only — nothing is sent anywhere.</p>
+    <button id="exportPerfBtn">EXPORT PERF LOG</button>
+    <p class="small" id="buildIdLine" style="color:#7d72a8">Build NEON-FQ1-20261116</p>
     <p class="backlink"><a href="./">← Danny's Arcade</a></p>
   </div>
 </div>
@@ -100,6 +114,11 @@
 
 <script type="module">
 import * as THREE from 'three';
+
+// FQ1 build ID (Finished-Quality Program, 2026-11-16): shown in the menu
+// footer + the perf line + the perf-log export, so Danny can confirm which
+// build he is testing. Bump on every shipped change to this file.
+const BUILD_ID = 'NEON-FQ1-20261116';
 
 // CINEMATIC UPGRADE PROTOTYPE — Nov 15, 2026 (Danny's Arcade Cinematic
 // Realism Standard v1.0 + Production Bible v1.0). PROTOTYPE ONLY — the live
@@ -159,6 +178,52 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
+
+// Small, deterministic surface detail. Linear color space also lets the map drive roughness.
+const crSurface = (() => {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  let seed = 82741;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const grain = seed >>> 27;
+      const band = Math.round(12 * Math.sin(y * Math.PI / 16));
+      const value = 204 + band + grain;
+      const offset = (y * size + x) * 4;
+      data[offset] = data[offset + 1] = data[offset + 2] = value;
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+})();
+
+// Service dock ribs
+{
+  const geometry = new THREE.BoxGeometry(1, 1, 1);
+  const finish = new THREE.MeshStandardMaterial({
+    color: 0x28364a, map: crSurface, roughness: 0.86
+  });
+  const scenery = new THREE.InstancedMesh(geometry, finish, 24);
+  const object = new THREE.Object3D();
+  for (let i = 0; i < scenery.count; i++) {
+    const side = i % 2 ? 1 : -1;
+    object.position.set(side * (16 + i % 3), 4, -15 - Math.floor(i / 2) * 6);
+    object.scale.set(0.55, 9, 1.4);
+    object.rotation.z = -side * 0.16;
+    object.updateMatrix();
+    scenery.setMatrixAt(i, object.matrix);
+  }
+  scenery.instanceMatrix.needsUpdate = true;
+  scene.add(scenery);
+}
+
 scene.background = new THREE.Color(0x040110);
 scene.fog = new THREE.Fog(0x040110, 30, 175);
 
@@ -536,7 +601,7 @@ const barrel = new THREE.Group();          // pivots to aim
 let cannonX = 0;
 let dodgeX = 0; // VR thumbstick sidestep offset, springs back to 0 in tick
 {
-  const hullMat = new THREE.MeshStandardMaterial({ color: 0x1c2742, roughness: 0.35, metalness: 0.8 });
+  const hullMat = new THREE.MeshStandardMaterial({ color: 0x465769, roughness: 0.56, metalness: 0.55, roughnessMap: crSurface });
   const accentMat = new THREE.MeshBasicMaterial({ color: 0x27e8ff, toneMapped: false });
   const sled = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.16, 0.8), hullMat);
   sled.position.y = 0.88; cannon.add(sled);
@@ -548,7 +613,7 @@ let dodgeX = 0; // VR thumbstick sidestep offset, springs back to 0 in tick
   const core = new THREE.Mesh(new THREE.SphereGeometry(0.13, 14, 12),
     new THREE.MeshBasicMaterial({ color: 0x2bff88, toneMapped: false }));
   barrel.add(core);
-  const tubeMat = new THREE.MeshStandardMaterial({ color: 0x9fb6c9, roughness: 0.25, metalness: 0.95 });
+  const tubeMat = new THREE.MeshStandardMaterial({ color: 0x99adb8, roughness: 0.46, metalness: 0.72, roughnessMap: crSurface });
   [-0.1, 0.1].forEach(x => {
     const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.78, 10), tubeMat);
     tube.rotation.x = Math.PI / 2;              // cylinder axis -> Z
@@ -2063,6 +2128,9 @@ function perfSessionStart() {
   if (perfSession.active) return; // restarts continue the same sitting
   perfSession.active = true;
   perfSession.startT = performance.now();
+  perfSessionWallStart = new Date().toISOString(); // FQ1: wall-clock start for the export
+  perfWarmup = 2; // FQ1: XR-entry + first-render hitches are not gameplay frame time
+  frameRing.length = 0; maxDrawCalls = 0; lastDrawCalls = 0; updatePerfLive(); // FQ1: fresh distribution per sitting
   perfSession.samples.length = 0;
   perfSession.sampleT = 0;
   perfSession.degSec = 0;
@@ -2121,6 +2189,110 @@ function showLastPerfSummary() {
 }
 showLastPerfSummary(); // menu shows the previous session before play starts
 window.addEventListener('pagehide', perfSessionFlush);
+
+// ============================== FQ1: build ID + perf-log export (2026-11-16) ==============================
+// Finished-Quality Program §1/§5/§6: the build ID is shown in the menu
+// footer + the perf line so Danny can confirm what he is testing, and the
+// per-frame ring buffer + EXPORT PERF LOG button replace the withdrawn
+// assumption that anyone can read this device's localStorage remotely —
+// the downloaded JSON file IS the delivery mechanism.
+// The ring buffer records RAW per-frame times (unclamped dt) during active
+// play only, after a 2 s warm-up skip at session start — load hitches are
+// not gameplay frame time. Big hitch frames ARE recorded (no 100 ms cap):
+// the distribution must show real stalls, not hide them. The valve's own
+// EMA feeding is untouched — this is a measurement log, not a control
+// signal. Draw calls are renderer.info.render.calls sampled after each
+// frame's render (both eyes while presenting, single view on desktop).
+const FRAME_RING_MAX = 3600; // last 3600 frames (~50 s at 72 FPS)
+const frameRing = [];
+let perfSessionWallStart = null;
+let perfWarmup = 0; // FQ1: seconds of warm-up left (set at session start)
+let lastDrawCalls = 0, maxDrawCalls = 0, perfLiveTick = 0;
+function perfFrameRecord(rawMs) {
+  frameRing.push(Math.round(rawMs * 100) / 100);
+  if (frameRing.length > FRAME_RING_MAX) frameRing.shift();
+  if (++perfLiveTick >= 60) { perfLiveTick = 0; updatePerfLive(); }
+}
+function perfDist() {
+  const n = frameRing.length;
+  if (!n) return null;
+  const s = frameRing.slice().sort((a, b) => a - b);
+  const pct = (q) => s[Math.min(n - 1, Math.floor(n * q))];
+  let over = 0, sum = 0;
+  for (const v of frameRing) { sum += v; if (v > 13.9) over++; }
+  const tail = frameRing.slice(-60);
+  let tailSum = 0;
+  for (const v of tail) tailSum += v;
+  return {
+    frames: n,
+    p50: Math.round(pct(0.50) * 10) / 10,
+    p95: Math.round(pct(0.95) * 10) / 10,
+    p99: Math.round(pct(0.99) * 10) / 10,
+    mean: Math.round(sum / n * 10) / 10,
+    min: s[0],
+    max: s[n - 1],
+    over13_9Pct: Math.round(over / n * 1000) / 10,
+    rollingFps: Math.round(1000 / (tailSum / tail.length) * 10) / 10,
+    drawCallsLast: lastDrawCalls,
+    drawCallsMax: maxDrawCalls
+  };
+}
+function updatePerfLive() {
+  try {
+    const el = document.getElementById('perfLive');
+    if (!el) return;
+    const d = perfDist();
+    if (!d) { el.textContent = 'Build ' + BUILD_ID + ' · no frames recorded yet — play a session, then tap EXPORT PERF LOG.'; return; }
+    el.textContent = 'Build ' + BUILD_ID + ' · ' + d.frames + ' frames · p50 ' + d.p50 + ' ms · p95 ' + d.p95 + ' ms · p99 ' + d.p99 + ' ms · >13.9 ms ' + d.over13_9Pct + '% · rolling FPS ' + d.rollingFps + ' · draw calls ' + d.drawCallsLast + ' (max ' + d.drawCallsMax + ')';
+  } catch (e) { /* perf display must never break the game */ }
+}
+function exportPerfLog() {
+  try {
+    if (!frameRing.length) { setStatus('No frames recorded yet — play a session first, then export.'); return; }
+    const d = perfDist();
+    const payload = {
+      game: 'Neon Invaders VR',
+      buildId: BUILD_ID,
+      exportedAt: new Date().toISOString(),
+      sessionStart: perfSessionWallStart,
+      stats: d,
+      device: {
+        userAgent: (typeof navigator !== 'undefined' && navigator.userAgent) || null,
+        hardwareConcurrency: (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || null,
+        deviceMemoryGB: (typeof navigator !== 'undefined' && navigator.deviceMemory) || null,
+        xrPresenting: renderer.xr.isPresenting,
+        viewport: window.innerWidth + 'x' + window.innerHeight
+      },
+      notes: [
+        'Frame times are raw per-frame deltas (ms) during active play, after a 2 s warm-up skip at session start; hitch frames are included, not capped.',
+        'p50/p95/p99 are percentiles of the recorded frames; over13_9Pct is the share of frames slower than 13.9 ms (the 72 FPS budget).',
+        'rollingFps is 1000 / mean of the last 60 recorded frames — a rolling window, not a session average.',
+        'drawCalls are renderer.info.render.calls after each frame render (both eyes while presenting; single view on desktop).',
+        'No FPS claim is made from desktop runs — Quest 2 headset numbers come from Danny\'s sessions.'
+      ],
+      frameTimesMs: frameRing.slice()
+    };
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fname = 'neon-invaders-vr-perf-' + BUILD_ID + '-' + stamp + '.json';
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setStatus('Perf log downloaded: ' + fname + ' (' + d.frames + ' frames).');
+  } catch (e) { try { setStatus('Perf log export failed: ' + (e && e.message ? e.message : e)); } catch (e2) {} }
+}
+// Menu wiring (FQ1): build-ID footer + export button + initial perf line.
+(function fq1MenuInit() {
+  try {
+    const b = document.getElementById('buildIdLine');
+    if (b) b.textContent = 'Build ' + BUILD_ID;
+    const btn = document.getElementById('exportPerfBtn');
+    if (btn) btn.addEventListener('click', exportPerfLog);
+    updatePerfLive();
+  } catch (e) { /* menu extras must never break the game */ }
+})();
 // Combat pulse (cinematic upgrade, Bible §3.5): kills, waves, and tier-ups
 // briefly lift the whole scene — key light, starfield, grid, nebulas — then
 // it decays at 1.8/s. Costs a few float writes per frame, no new lights.
@@ -2579,7 +2751,11 @@ vrBtn.addEventListener('click', async () => {
 // ============================== main loop ==============================
 const clock = new THREE.Clock();
 function tick() {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  // FQ1: rawDt is the UNCLAMPED frame time — the perf ring buffer must see
+  // real hitches (the 50 ms clamp below would hide them; Star Strike hit
+  // exactly this in Nov 15 verification). Gameplay still uses clamped dt.
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
   elapsed += dt;
   frameNo++;
   // Rolling average frame time with hysteresis: degrade above ~20ms, recover
@@ -2612,7 +2788,11 @@ function tick() {
     fovLevel--; fovDwellT = 0;
     try { renderer.xr.setFoveation(FOV_STEPS[fovLevel]); } catch (e) { /* foveation unavailable */ }
   }
-  if (mode === 'play' && !paused) perfSessionTick(dt); // perf log samples active play only
+  if (mode === 'play' && !paused) {
+    perfSessionTick(dt); // perf log samples active play only
+    // FQ1 ring buffer: raw per-frame times, post-warm-up only.
+    if (perfWarmup > 0) perfWarmup -= dt; else perfFrameRecord(rawDt * 1000);
+  }
   const presenting = renderer.xr.isPresenting;
   updateAudioListener(); // Bible §3.6: the HRTF listener follows the camera every frame
 
@@ -2820,6 +3000,9 @@ function tick() {
     updateKillRings(dt);
   }
   renderer.render(scene, camera);
+  // FQ1: draw-call sample for the perf log (gameplay only; info counts both
+  // eyes while presenting — see the export notes).
+  if (perfSession.active) { lastDrawCalls = renderer.info.render.calls; if (lastDrawCalls > maxDrawCalls) maxDrawCalls = lastDrawCalls; }
 }
 // ============================== mothership shader warm-up ==============================
 // WHY THIS EXISTS: the mothership is the only object whose materials first render

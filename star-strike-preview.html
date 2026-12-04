@@ -197,7 +197,7 @@
     <details id="aboutDetails">
       <summary>About · controls · how to play</summary>
       <p><strong>Story:</strong> Commander Nova Vega leads the last fighter wing of the United Earth Fleet. You are the wing's ace pilot — the Meridian's escort, flying a Kestrel-class strike fighter.</p>
-      <p><strong>VR controls:</strong> Left stick thrust/strafe · Right stick yaw/pitch · Right trigger fire · Grip secondary weapon (remappable) · B/Y brake · A/X cycle target · Hold stick click to pause. Pause: A/X toggles sound, grip restarts the run, thrust selects a setting and yaw changes it.</p>
+      <p><strong>VR controls:</strong> Left stick thrust/strafe · Right stick yaw/pitch · Right trigger fire · Grip secondary weapon (remappable) · B/Y brake · A/X cycle target · Stick click recenter heading · Hold stick click to pause. Pause: A/X toggles sound, grip restarts the run, thrust selects a setting and yaw changes it.</p>
       <p><strong>Desktop:</strong> W/S thrust · A/D strafe · Mouse yaw/pitch · Click/Space fire · Q secondary · Shift barrel roll · B brake · Tab cycle target · N Nova · M mute · P pause · R recenter (restart while paused).</p>
       <p><strong>Weapons:</strong> Pulse Lasers, Scatter Cannon, Nova Torpedoes — plus Nova missiles from the Kestrel on demand. Three upgrade tiers: damage, fire rate, and heat (reheat + cooling).</p>
       <p><strong>Difficulty:</strong> waves escalate enemy speed and numbers; every 5th wave the Ravager carrier attacks (each appearance adds a pattern). Your hull refills over time, and there is no game over — the run always continues.</p>
@@ -252,7 +252,7 @@ const perfDebug = debugParams.includes('perf');
 // FQ1 build identifier (Finished-Quality Program, directive §1): shown in
 // the menu footer + the perf cell + the exported perf log, so Danny can
 // confirm exactly which build he is testing. Bump on every FQ revision.
-const BUILD_ID = 'STARSTRIKE-CR4-20261121';
+const BUILD_ID = 'STARSTRIKE-FQ2-20261204';
 { const _b = document.getElementById('buildId'); if (_b) _b.textContent = 'Build ' + BUILD_ID; }
 // 2.0 (Phase 3): ?debug=aim draws the TRUE muzzle→aim line (red) plus an
 // aim-point marker — the alignment-rule diagnostic (Standard §5). Dev only,
@@ -1590,6 +1590,9 @@ function addKitGate() {
 function addKitMeteors() {
   if (!envDressing || envDressing.kind !== 'gates' || envDressing.meteorsAdded || !propKit.meteor) return;
   const spots = [[60, -10, -150], [-70, 20, -230], [10, -25, -300]];
+  // FQ2: the three meteors are static clones sharing one material —
+  // merge them into a single mesh under one wrapper group.
+  const grp = new THREE.Group();
   for (let i = 0; i < spots.length; i++) {
     const m = propKit.meteor.clone();
     m.userData.kitAsset = true;
@@ -1597,8 +1600,10 @@ function addKitMeteors() {
     const mr = envDressing.rng || Math.random;
     m.rotation.set(mr() * 3, mr() * 3, mr() * 3); // seeded layout
     m.scale.setScalar(6 + i * 2);
-    envDressing.gates.group.add(m);
+    grp.add(m);
   }
+  envDressing.gates.group.add(grp);
+  mergeStaticMeshes(grp, []);
   envDressing.meteorsAdded = true;
 }
 // Fleet battle (env 1): distant tracer exchange (one InstancedMesh of
@@ -1788,7 +1793,12 @@ function buildRingDebris() {
   const b = _blenderClone('ring-debris');
   a.position.set(120, 60, -450); a.rotation.set(0.3, 0.5, 0.1);
   b.position.set(-80, 120, -480); b.rotation.set(1.2, 2.1, 0.4);
-  envGroup.add(a); envGroup.add(b);
+  // FQ2: both clusters are static and share materials (same GLB) —
+  // merge across the pair by material under one wrapper group.
+  const grp = new THREE.Group();
+  grp.add(a); grp.add(b);
+  envGroup.add(grp);
+  mergeStaticMeshes(grp, []);
   worldColliders.push({ kind: 'sphere', owner: 'ring-debris', p: a.position.clone(), r: 11 });
   worldColliders.push({ kind: 'sphere', owner: 'ring-debris', p: b.position.clone(), r: 11 });
   envDressing.blenderBuilt.add('ring-debris');
@@ -1802,6 +1812,9 @@ function buildSpireAnchor() {
   if (!s) return false;
   s.position.set(0, -40, -200);
   envGroup.add(s);
+  // FQ2: static landmark — merge its same-material parts (base + spire
+  // share SpireRock) into one mesh.
+  mergeStaticMeshes(s, []);
   for (const [dy, r] of [[20, 11], [60, 8], [100, 5]]) {
     worldColliders.push({ kind: 'sphere', owner: 'spire-anchor', p: new THREE.Vector3(0, -40 + dy, -200), r });
   }
@@ -1817,7 +1830,12 @@ function buildIonClouds() {
   const b = _blenderClone('ion-clouds');
   a.position.set(-60, 20, -180); a.rotation.y = 0.6;
   b.position.set(80, -10, -260); b.rotation.y = 2.4; b.scale.setScalar(1.3);
-  envGroup.add(a); envGroup.add(b);
+  // FQ2: both clouds are static emissive geometry sharing materials
+  // (same GLB) — merge across the pair by material under one wrapper.
+  const grp = new THREE.Group();
+  grp.add(a); grp.add(b);
+  envGroup.add(grp);
+  mergeStaticMeshes(grp, []);
   envDressing.blenderBuilt.add('ion-clouds');
   return true;
 }
@@ -3819,7 +3837,7 @@ function pollXR(dt) {
   //   right stick          = yaw (X) / pitch (Y)
   //   right trigger        = primary fire (handedness-tracked RIGHT hand only)
   //   grip                 = secondary weapon (remappable — see below)
-  //   left trigger         = barrel roll (lateral dash in reduced-motion)
+  //   left trigger         = secondary feed (CR4: no XR roll; secondary under 'trigger' remap)
   //   B / Y                = brake (hold)
   //   A / X                = cycle target lock (Phase 3 consumer)
   //   stick click          = heading recenter (short) / pause (hold ≥0.6 s)
@@ -4140,7 +4158,7 @@ function resetFlight() {
   ship.position.copy(shipPos); ship.quaternion.copy(shipQuat);
   resetTrails();
 }
-// Roll or dash: the left-trigger / Shift action. Reduced-motion players get
+// Roll or dash: the desktop Shift action (CR4: disabled while presenting in XR). Reduced-motion players get
 // a 0.4 s lateral dash (no rotation) instead of the barrel roll; everyone
 // else gets the roll (tryRoll owns the timers + cooldowns).
 function triggerRollOrDash() {
@@ -4999,6 +5017,22 @@ function syncEnemyInstances() {
   // fighter costs zero marginal draw calls. The halo + leader markers
   // keep writing in both modes (they still read).
   const glbFighters = blenderState.fighters === 'blender';
+  // FQ2 draw-call pass: count live impostors per kind (same predicate
+  // the matrix loop below uses) so empty part IMs hide instead of
+  // drawing zero-scale instances every frame. evaluateFighterModes
+  // sets the same flags on its 0.5 s cadence; this per-frame pass also
+  // covers the menu and the first 0.5 s. GLB mode only: in the
+  // procedural fallback the evaluator no-ops and the part IMs stay
+  // visible by contract. Halo + leader IMs always render, as before.
+  let nDroneImp = 0, nShardImp = 0, nBomberImp = 0;
+  if (glbFighters) {
+    for (const e of ENEMIES) {
+      if (!e.on || e.glbNear) continue;
+      if (e.kind === 'drone') nDroneImp++;
+      else if (e.kind === 'shard') nShardImp++;
+      else nBomberImp++;
+    }
+  }
   camera.getWorldQuaternion(_camQ); // halo planes billboard toward the camera
   camera.getWorldPosition(_visCamPos); // FQ1: halo/leader range for the visibility floor
   for (let i = 0; i < ENEMIES.length; i++) {
@@ -5118,6 +5152,14 @@ function syncEnemyInstances() {
   leaderIM.instanceMatrix.needsUpdate = true;
   haloIM.instanceMatrix.needsUpdate = true;
   if (haloIM.instanceColor) haloIM.instanceColor.needsUpdate = true; // FQ1: per-frame range ramp
+  // FQ2: hide part IMs with no live impostors this frame (GLB mode
+  // only — see pre-pass; same values evaluateFighterModes sets).
+  if (glbFighters) {
+    droneBodyIM.visible = droneRingIM.visible = droneArmIM.visible =
+      droneGunIM.visible = droneCoreIM.visible = nDroneImp > 0;
+    shardBodyIM.visible = shardFinIM.visible = shardCoreIM.visible = nShardImp > 0;
+    bomberBodyIM.visible = bomberGunIM.visible = nBomberImp > 0;
+  }
 }
 syncEnemyInstances(); // park every instance at zero scale until the first spawn
 
@@ -6944,6 +6986,12 @@ function wireKestrelGLB() {
   // not visibility — hiding is safe).
   for (const child of [...ship.children]) child.visible = false;
   ship.add(k);
+  // FQ2 draw-call pass: merge the hero hull's static meshes by material
+  // (16 prims -> one per material). The hull never animates per-part —
+  // the ship bobs as a whole and no mixer binds it — so the merge is
+  // pixel-identical; hardpoint/engine nodes stay for the anchor checks.
+  // Merged BEFORE the hero rig is added so the rig subtree is untouched.
+  mergeStaticMeshes(k, []);
   // Armed hero: a second rig clone parented to the Kestrel at the origin
   // (the hardpoints are the same coordinates as the rig anchors, so
   // everything lines up — and it inherits the 4× scale). It rides
@@ -6952,6 +7000,10 @@ function wireKestrelGLB() {
     const hr = blenderKit['weapons-rig'].scene.clone();
     hr.userData.blenderAsset = true;
     k.add(hr);
+    // FQ2: the hero rig is a static display (no mixer, no aiming — the
+    // play rig in wireRigGLB is the animated one), so merge it fully by
+    // material. Gimbal/barrel nodes stay for the hardpoint checks.
+    mergeStaticMeshes(hr, []);
   }
   blenderState.kestrel = 'blender';
 }
@@ -7594,7 +7646,7 @@ function tick() {
 
   // VR pause/mute/restart buttons (rising edges; seen whether paused or not —
   // that is how you resume). A/X mutes ONLY while paused (in play it is Nova);
-  // grip restarts ONLY while paused (in play it is secondary weapon; barrel roll is left trigger).
+  // grip restarts ONLY while paused (in play it is secondary weapon; CR4 has no XR roll).
   if (xr.pauseToggle) togglePause();
   if (xr.muteBtn && !prevMuteBtn && paused) setMuted(!muted);
   prevMuteBtn = xr.muteBtn;
