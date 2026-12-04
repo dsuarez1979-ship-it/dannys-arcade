@@ -85,10 +85,14 @@
     #menu .ctl { margin: 8px 0 12px; }
     #menu button { padding: 11px 20px; min-height: 46px; }
   }
+
+  #vrBtn, #startBtn { max-inline-size: 100%; min-block-size: 44px; margin-inline: auto; }
+  #vrBtn:focus-visible, #startBtn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 </style>
 <script type="importmap">
 { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
 </script>
+<meta name="arcade-revision" content="CR1-preview">
 </head>
 <body>
 <div id="hud">
@@ -145,7 +149,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 // FQ1 (Finished-Quality Program, Nov 16 2026): build identifier, shown in
 // the menu footer, the in-VR perf cell, the pause overlay, and the perf-log
 // export, so Danny can confirm exactly which build he is testing.
-const BUILD_ID = 'DEADHOLLOW-STREET-20261121';
+const BUILD_ID = 'DEADHOLLOW-FQ2-20261204';
 
 // ============ renderer / scene ============
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
@@ -158,6 +162,32 @@ renderer.toneMappingExposure = 1.2;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
+
+// Small, deterministic surface detail. Linear color space also lets the map drive roughness.
+const crSurface = (() => {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  let seed = 82741;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const grain = seed >>> 27;
+      const band = Math.round(12 * Math.sin(y * Math.PI / 16));
+      const value = 204 + band + grain;
+      const offset = (y * size + x) * 4;
+      data[offset] = data[offset + 1] = data[offset + 2] = value;
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+})();
+
 scene.background = new THREE.Color(0x05070d);
 scene.fog = new THREE.FogExp2(0x0a0e18, 0.016);
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 400);
@@ -964,7 +994,7 @@ const doorMat = new THREE.MeshStandardMaterial({ map: doorTex, roughness: 0.9 })
 const roofMat = new THREE.MeshStandardMaterial({ map: shingleTex, roughness: 1 });
 const porchGlowTex = glowTexture('rgba(255,190,90,0.9)', 'rgba(255,150,40,0)');
 const porchBulbMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffc46b, emissiveIntensity: 1.6 });
-const carGlassMat = new THREE.MeshStandardMaterial({ color: 0x0a1218, roughness: 0.12, metalness: 0.6 });
+const carGlassMat = new THREE.MeshStandardMaterial({ color: 0x1c252b, roughness: 0.38, metalness: 0.35, roughnessMap: crSurface });
 carGlassMat.userData.envSet = true; carGlassMat.envMapIntensity = 1.2;
 const headlightMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffe6a0, emissiveIntensity: 0.8 });
 headlightMat.userData.envSet = true; headlightMat.envMapIntensity = 0.6;
@@ -1080,7 +1110,7 @@ const skidTex = mkTex(256, 64, (g, w, h) => {
   g.beginPath(); g.ellipse(w / 2, h / 2, w / 2, h / 2 - 4, 0, 0, 7); g.fill();
 }, 1, 1);
 const skidMat = new THREE.MeshStandardMaterial({ map: skidTex, transparent: true, opacity: 0.6, roughness: 1, depthWrite: false });
-const puddleMat = new THREE.MeshStandardMaterial({ color: 0x0a0e14, roughness: 0.05, metalness: 0.85 });
+const puddleMat = new THREE.MeshStandardMaterial({ color: 0x141d25, roughness: 0.28, metalness: 0.2, roughnessMap: crSurface });
 puddleMat.userData.envSet = true; puddleMat.envMapIntensity = 1.8; // Round 3 (P0-M6): 1.5 -> 1.8, richer env to reflect
 const manholeMat = new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.5, metalness: 0.6 });
 const dirtPathMat = new THREE.MeshStandardMaterial({ color: 0x3a2e20, roughness: 1 });
@@ -1959,30 +1989,47 @@ for (const [key, geo, mat] of [
   scene.add(im);
   carPartMeshes[key] = im;
 }
-// ============ Round 2: licensed glTF cars (Poly Pizza, CC BY 3.0) ============
+// ============ glTF cars — all 8 spots Blender-built since FQ2 (Dec 4) ============
 // Spot -> model: two pickups + two SUVs (different paint), one sedan, one
 // hatchback, one van, one rusted wreck. Parts are pushed in spot order, so
 // car i owns: sideGlass [2i,2i+1], shield/rear [i], headlight/taillight/
 // bumper [2i,2i+1], wheel/hub [4i..4i+3]. A spot whose model fails to load
 // keeps its procedural car — the fallback is per model, never all-or-nothing.
 // Colliders are unchanged (the procedural pass pushed them above).
+// The Poly Pizza originals (car-*.glb, CC BY 3.0) stay on disk as rollback;
+// weapons/zombie/streetlamp are still Poly Pizza, so the menu credit stays.
 const CAR_GLTF = [
-  { file: 'car-pickup.glb', len: 4.8, front: 1, textured: true },
+  // FQ2 (Dec 4): Blender-built pickup v2 replaces the Poly Pizza pickup
+  // (spots 0, 6). Nose toward glTF -Z (front: -1); untextured PBR, so
+  // textured: false (was true for the atlas-textured original).
+  // Old car-pickup.glb stays on disk as rollback.
+  { file: 'dh-pickup-v2.glb', len: 4.8, front: -1, textured: false },
   // FQ1 (Nov 16): Blender-built sedan v2 replaces the faceted Poly Pizza
   // sedan (spot 1). Nose toward glTF -Z like the old sedan (front: -1);
   // untextured PBR, so textured: false (the tuner tints the paint).
   // Old car-sedan.glb stays on disk as rollback.
   { file: 'dh-sedan-v2.glb', len: 4.4, front: -1, textured: false },
-  { file: 'car-suv.glb', len: 4.4, front: 1, textured: false },
-  { file: 'car-hatchback.glb', len: 4.3, front: 1, textured: true },
+  // FQ2 (Dec 4): Blender-built SUV v2 replaces the Poly Pizza SUV
+  // (spots 2, 7). Nose toward glTF -Z (front: -1); untextured PBR
+  // (textured: false). Old car-suv.glb stays on disk as rollback.
+  { file: 'dh-suv-v2.glb', len: 4.4, front: -1, textured: false },
+  // FQ2 (Dec 4): Blender-built hatchback v2 replaces the Poly Pizza
+  // hatchback (spot 3). Nose toward glTF -Z (front: -1); untextured PBR,
+  // so textured: false (was true for the atlas-textured original).
+  // Old car-hatchback.glb stays on disk as rollback.
+  { file: 'dh-hatchback-v2.glb', len: 4.3, front: -1, textured: false },
   // FQ1 (Nov 16): Blender-built van v2 replaces the 1-prim unlit Poly Pizza
   // van (spot 4) — also fixes the old van's missing-normals defect. Built
   // nose toward glTF -Z (front: -1), untextured PBR (textured: false).
   // Old car-van.glb stays on disk as rollback.
   { file: 'dh-van-v2.glb', len: 4.6, front: -1, textured: false },
-  { file: 'car-broken.glb', len: 4.6, front: 1, textured: false, tune: false, tilt: 0.06, sink: 0.06 }, // rusted wreck: keep its own paint, sagging
-  { file: 'car-pickup.glb', len: 4.8, front: 1, textured: true },
-  { file: 'car-suv.glb', len: 4.4, front: 1, textured: false },
+  // FQ2 (Dec 4): Blender-built wreck shell v2 replaces the Poly Pizza
+  // car-broken shell (spot 5); built to the measured cavity so the FQ1
+  // interior drops in unchanged. Nose toward glTF -Z (front: -1);
+  // keeps tune: false + tilt/sink sag. Old car-broken.glb stays as rollback.
+  { file: 'dh-wreck-v2.glb', len: 4.6, front: -1, textured: false, tune: false, tilt: 0.06, sink: 0.06 }, // rusted wreck: keep its own paint, sagging
+  { file: 'dh-pickup-v2.glb', len: 4.8, front: -1, textured: false },
+  { file: 'dh-suv-v2.glb', len: 4.4, front: -1, textured: false },
 ];
 const _zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
 function hideProceduralCar(i) {
@@ -2007,7 +2054,7 @@ async function setupGltfCars() {
   }));
   // FQ1 (Nov 16): the wreck interior (spot 5) is a sub-assembly inside the
   // wreck's fitted wrapper group — capture the group here so it can be
-  // fitted after the loop. If car-broken.glb failed to load, wreckFitted
+  // fitted after the loop. If dh-wreck-v2.glb failed to load, wreckFitted
   // stays null and the interior is skipped (status quo: empty shell).
   let wreckFitted = null;
   CAR_GLTF.forEach((cfg, i) => {
@@ -2040,6 +2087,18 @@ async function setupGltfCars() {
     if (intGltf) {
       const interior = intGltf.scene;
       interior.rotation.x = 0.06;
+      const wornFinishes = new Map();
+      interior.traverse((part) => {
+        const source = part.material;
+        if (!part.isMesh || !source?.isMeshStandardMaterial || source.emissiveIntensity && source.emissive.getHex()) return;
+        if (!wornFinishes.has(source)) {
+          const finish = source.clone();
+          finish.roughness = Math.max(0.73, finish.roughness);
+          finish.roughnessMap ||= crSurface;
+          wornFinishes.set(source, finish);
+        }
+        part.material = wornFinishes.get(source);
+      });
       wreckFitted.add(interior);
     }
   }

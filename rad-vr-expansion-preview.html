@@ -109,6 +109,9 @@
     #locGrid { grid-template-columns:1fr; }
     #hudL1 { font-size:16px; } #hudL2 { font-size:12px; } #hudL3 { font-size:11px; }
   }
+
+  #vrBtn, #startBtn { max-inline-size: 100%; min-block-size: 44px; margin-inline: auto; }
+  #vrBtn:focus-visible, #startBtn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 </style>
 <script type="importmap">
 { "imports": {
@@ -116,6 +119,7 @@
   "three/addons/": "./vendor/three/addons/"
 } }
 </script>
+<meta name="arcade-revision" content="CR1-preview">
 </head>
 <body>
 
@@ -188,7 +192,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';   // Expansion:
 // identifier, shown in the menu footer, on the pause-menu perf cell, and in
 // the perf-log export — so Danny can confirm exactly which build he is
 // testing. Single source of truth: every display reads this const.
-const BUILD_ID = 'RAD-GAUGES-20261121';
+const BUILD_ID = 'RAD-FQ2-20261204';
 
 // ============================== helpers ==============================
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -460,6 +464,32 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
+
+// Small, deterministic surface detail. Linear color space also lets the map drive roughness.
+const crSurface = (() => {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  let seed = 82741;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const grain = seed >>> 27;
+      const band = Math.round(12 * Math.sin(y * Math.PI / 16));
+      const value = 204 + band + grain;
+      const offset = (y * size + x) * 4;
+      data[offset] = data[offset + 1] = data[offset + 2] = value;
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+})();
+
 scene.fog = new THREE.Fog(0x54224e, 55, 720);
 
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 3200);
@@ -814,15 +844,12 @@ LOCATIONS.forEach(L => {
   L.rumbleC = L.rumble.map(h => new THREE.Color(h));
 });
 
-let buildLoc = -1;            // location index being built (addSegment context)
+let buildLoc = -1;            // location index being generated (dressSegment context)
 let buildBlockStart = 0;      // global segment index where the current block starts
-let buildSections = [];       // {start, end} global segment ranges, per layout section
 let locBounds = [];           // {loc, startZ, endZ} for the active track
 let activeChallenges = [];    // resolved challenge zones for the active track
 let journeyMode = expPrefs.journey;
 let activeLocIdx = LOC_INDEX[expPrefs.location];
-
-function lastY() { return segments.length === 0 ? 0 : segments[segments.length - 1].y; }
 // Per-location roadside dressing, deterministic by block-relative index.
 function dressSegment(seg, rel) {
   const li = buildLoc;
@@ -850,89 +877,246 @@ function dressSegment(seg, rel) {
     else if (rel % 15 === 7) { seg.obj = 'sign'; seg.side = (Math.floor(rel / 15) % 2 === 0) ? -1 : 1; }
   }
 }
-function addSegment(curve, y) {
-  const n = segments.length;
-  const seg = { index: n, curve, y, alt: Math.floor(n / 3) % 2, obj: null, side: 1,
-    loc: buildLoc, tunnel: false, bridge: false, elev: false, xsect: false,
-    bankL: 0, bankR: 0 };
-  dressSegment(seg, n - buildBlockStart);
-  segments.push(seg);
+// ============================== streamed track (FQ restart, directive §7) ==============================
+// FIRST WORKING STREAMED AREA (Dec 4, 2026). Before this pass the whole track
+// (single location ~720 segments; journey 2,865 segments / 28.65 km) was
+// materialized once in segments[] and only the DRAW=90 render window was
+// drawn — culling over a fully resident world, not streaming.
+//
+// Rad is a treadmill racer: the player never moves in world space; each frame
+// updateRoad/updateProps rewrite fixed-size dynamic buffers (road ribbon,
+// markings, median, guardrails) and pooled InstancedMeshes for the 90
+// segments ahead. There is therefore no per-segment GPU geometry to page —
+// the rendered geometry was already window-bounded by design. What WAS fully
+// resident is the world-section DATA (every segment record for all four
+// locations in journey mode). This pass streams that data in 30-segment
+// chunks (300 m):
+//
+//   - buildTrackMap() computes only the tiny track map (per-block section
+//     tables with closed-form curve/y, location bounds, challenges). No
+//     segment records are built.
+//   - loadChunk() materializes one chunk's 30 segment records (deterministic:
+//     same layout math, same dressSegment rules, same feature marking as the
+//     old monolithic build — verified segment-for-segment against the
+//     pre-streaming backup by rad-streaming-tests.mjs) plus one chunk-owned
+//     BufferGeometry (the chunk spine: centreline height + bank offsets).
+//   - unloadChunk() disposes that geometry (geometry.dispose()), drops the
+//     segment records, and releases the chunk. Shared rendered assets (road
+//     ribbon buffers, every InstancedMesh geometry/material, pooled sign /
+//     gantry / overpass / intersection meshes, textures) are refcounted
+//     residents: they are shared across all sections, bounded in size, and
+//     are NEVER disposed per chunk — disposing them would break resident
+//     sections. Instanced pool slots are window-assigned every frame by
+//     updateProps (zero-filled when unused), so an unloaded section holds no
+//     pool slots by construction.
+//   - Radii: LOAD 150 segments ahead (1,500 m) + 30 behind; UNLOAD beyond
+//     180 ahead / 60 behind (hysteresis, no thrash at the boundary). The
+//     render window is DRAW=90 (900 m), so sections are always resident
+//     600 m before they can become visible — nothing pops inside the window.
+//   - Journey transitions: chunks are global (not per-location), so the load
+//     window is contiguous across a location boundary — the next location's
+//     entry chunks are resident 1,500 m before the boundary (the boundary
+//     tunnel still masks the 3 s atmosphere lerp, unchanged). Chunk builds
+//     are synchronous and tiny (30 records + 1 small buffer; measured in the
+//     harness), so no async prefetch machinery is needed: the build-ahead
+//     window IS the preload strategy, and the transition never waits on a
+//     build. Traffic, pickups, and collision read only slotPose (the render
+//     window) + modular track arithmetic, so they behave identically in
+//     resident sections and never touch unloaded data.
+const STREAM_CHUNK_SEGS = 30;     // segments per streamed chunk (300 m)
+const STREAM_LOAD_AHEAD = 150;    // segments kept resident ahead (1,500 m > DRAW 900 m)
+const STREAM_LOAD_BEHIND = 30;    // segments kept resident behind (300 m)
+const STREAM_UNLOAD_AHEAD = 180;  // unload hysteresis (segments)
+const STREAM_UNLOAD_BEHIND = 60;  // unload hysteresis (segments)
+let trackSegCount = 0;            // total segments in the active track
+let trackBlocks = [];             // {loc, startSeg, endSeg, sections:[{start,end,enter,hold,leave,curve,startY,endY}]}
+const streamChunks = new Map();   // chunkId -> {segs, geo}
+const streamStats = { loads: 0, unloads: 0, disposes: 0, residentSegs: 0, peakResidentSegs: 0, loadsThisFrame: 0 };
+function streamingSnapshot() {
+  return {
+    chunkSegs: STREAM_CHUNK_SEGS, loadAheadSegs: STREAM_LOAD_AHEAD, loadBehindSegs: STREAM_LOAD_BEHIND,
+    residentChunks: streamChunks.size, residentSegs: streamStats.residentSegs,
+    totalSegs: trackSegCount, loads: streamStats.loads, unloads: streamStats.unloads,
+    disposes: streamStats.disposes, peakResidentSegs: streamStats.peakResidentSegs
+  };
 }
-function addRoad(enter, hold, leave, curve, dy) {
-  const startY = lastY(), endY = startY + dy, total = enter + hold + leave;
-  const secStart = segments.length;
-  for (let n = 0; n < enter; n++)
-    addSegment(easeIn(0, curve, n / enter), easeInOut(startY, endY, n / total));
-  for (let n = 0; n < hold; n++)
-    addSegment(curve, easeInOut(startY, endY, (enter + n) / total));
-  for (let n = 0; n < leave; n++)
-    addSegment(easeInOut(curve, 0, n / leave), easeInOut(startY, endY, (enter + hold + n) / total));
-  buildSections.push({ start: secStart, end: segments.length });
-}
-// Bank (ground drop/rise) over a segment range, feathered 3 segments at each
-// edge so the ground never steps. side: -1 left, 1 right, 0 both.
-function setBankRange(a, b, side, value) {
-  for (let i = a; i < b; i++) {
-    const seg = segments[i];
-    if (!seg) continue;
-    const edge = Math.min(i - a, b - 1 - i, 3) / 3;   // 0 at the edge, 1 inside
-    if (side <= 0) seg.bankL = value * edge;
-    if (side >= 0) seg.bankR = value * edge;
-  }
-}
-function markFeatures(li, startSeg, endSeg) {
-  const L = LOCATIONS[li];
-  // Boundary tunnels: the first/last 12 segments of every block. The journey
-  // boundary (and the single-mode loop point) sits mid-tunnel, masking the
-  // atmosphere change. Tunnel rings are pooled in updateProps.
-  for (let i = startSeg; i < startSeg + 12 && i < endSeg; i++) segments[i].tunnel = true;
-  for (let i = endSeg - 12; i < endSeg; i++) if (i >= startSeg) segments[i].tunnel = true;
-  L.tunnels.forEach(r => { for (let i = startSeg + r[0]; i < startSeg + r[1] && i < endSeg; i++) segments[i].tunnel = true; });
-  L.bridges.forEach(r => { for (let i = startSeg + r[0]; i < startSeg + r[1] && i < endSeg; i++) segments[i].bridge = true; });
-  L.elevated.forEach(r => {
-    for (let i = startSeg + r[0]; i < startSeg + r[1] && i < endSeg; i++) segments[i].elev = true;
-    setBankRange(startSeg + r[0], startSeg + r[1], 0, -12);   // ground drops away: elevated expressway
-  });
-  L.cliffs.forEach(c => setBankRange(startSeg + c.from, startSeg + c.to, c.side, 18));   // cliff wall rises
-  if (li === 1) L.bridges.forEach(r => setBankRange(startSeg + r[0], startSeg + r[1], 0, -25));   // ravine below the mountain bridge
-  if (li === 2) {
-    // Ocean on the left for the whole route: the ground drops to sea level.
-    // (bankL is relative to the segment's y, so the beach meets the water
-    // plane exactly at SEA_LEVEL whatever the road's elevation.)
-    for (let i = startSeg; i < endSeg; i++) segments[i].bankL = SEA_LEVEL - segments[i].y;
-    L.bridges.forEach(r => {   // causeways: water on both sides
-      for (let i = startSeg + r[0]; i < startSeg + r[1] && i < endSeg; i++) segments[i].bankR = SEA_LEVEL - segments[i].y;
-    });
-  }
-  if (L.xsectEvery > 0) {
-    for (let i = startSeg + L.xsectEvery; i < endSeg - 12; i += L.xsectEvery) {
-      if (!segments[i].tunnel) segments[i].xsect = true;
-    }
-  }
-}
-function buildTrack(mode, locIdx) {
-  segments = [];
+// Track map only: section tables with the y-chain precomputed (the same
+// startY/endY sequence addRoad used to walk). No segment records are built.
+function buildTrackMap(mode, locIdx) {
+  trackBlocks = [];
   locBounds = [];
   activeChallenges = [];
   const list = mode === 'journey' ? [0, 1, 2, 3] : [locIdx];
+  let cursor = 0, yCursor = 0;
   for (const li of list) {
-    const startSeg = segments.length;
-    buildLoc = li; buildBlockStart = startSeg; buildSections = [];
-    for (const sec of LOCATIONS[li].layout) addRoad(sec[0], sec[1], sec[2], sec[3], sec[4]);
-    markFeatures(li, startSeg, segments.length);
-    locBounds.push({ loc: li, startZ: startSeg * SEG_LEN, endZ: segments.length * SEG_LEN });
+    const startSeg = cursor;
+    const sections = [];
+    for (const sec of LOCATIONS[li].layout) {
+      const enter = sec[0], hold = sec[1], leave = sec[2], curve = sec[3], dy = sec[4];
+      const total = enter + hold + leave;
+      sections.push({ start: cursor, end: cursor + total, enter, hold, leave, curve, startY: yCursor, endY: yCursor + dy });
+      cursor += total;
+      // The old addRoad took the next section's startY from lastY() — the
+      // PREVIOUS section's last segment height (at (total-1)/total), which
+      // never quite reaches endY. Replicate that chain exactly.
+      yCursor = easeInOut(yCursor, yCursor + dy, (total - 1) / total);
+    }
+    trackBlocks.push({ loc: li, startSeg, endSeg: cursor, sections });
+    locBounds.push({ loc: li, startZ: startSeg * SEG_LEN, endZ: cursor * SEG_LEN });
     LOCATIONS[li].challenges.forEach(ch => {
-      const s = buildSections[ch.sec];
+      const s = sections[ch.sec];
       activeChallenges.push({ startZ: s.start * SEG_LEN, endZ: s.end * SEG_LEN,
         targetMph: ch.mph, name: ch.name, locName: LOCATIONS[li].name,
         done: false, inZone: false, minSpeed: Infinity });
     });
   }
-  TRACK_LEN = segments.length * SEG_LEN;
+  trackSegCount = cursor;
+  TRACK_LEN = trackSegCount * SEG_LEN;
+}
+function blockOf(i) {
+  for (const b of trackBlocks) if (i >= b.startSeg && i < b.endSeg) return b;
+  return trackBlocks[trackBlocks.length - 1];
+}
+function sectionOf(block, i) {
+  for (const s of block.sections) if (i >= s.start && i < s.end) return s;
+  return block.sections[block.sections.length - 1];
+}
+// Closed-form curve/y for one segment — the exact arithmetic the old
+// addRoad loops evaluated (same ease calls, same operands, same order).
+function segCurveY(sec, i) {
+  const off = i - sec.start, total = sec.enter + sec.hold + sec.leave;
+  const y = easeInOut(sec.startY, sec.endY, off / total);
+  let curve;
+  if (off < sec.enter) curve = easeIn(0, sec.curve, off / sec.enter);
+  else if (off < sec.enter + sec.hold) curve = sec.curve;
+  else curve = easeInOut(sec.curve, 0, (off - sec.enter - sec.hold) / sec.leave);
+  return { curve, y };
+}
+function inRange(rel, r) { return rel >= r[0] && rel < r[1]; }
+function bankFeather(i, a, b, value) { return value * (Math.min(i - a, b - 1 - i, 3) / 3); }
+// Materialize one segment record. Mirrors the old addSegment + dressSegment
+// + markFeatures sequence for this index, in the same overwrite order
+// (elevated banks, then cliff banks, then mountain-bridge banks, then the
+// Coastal sea-level overrides; tunnel flag before the intersection test).
+function makeSegment(i) {
+  const block = blockOf(i), sec = sectionOf(block, i), L = LOCATIONS[block.loc];
+  const rel = i - block.startSeg, blockLen = block.endSeg - block.startSeg;
+  const cy = segCurveY(sec, i);
+  const seg = { index: i, curve: cy.curve, y: cy.y, alt: Math.floor(i / 3) % 2, obj: null, side: 1,
+    loc: block.loc, tunnel: false, bridge: false, elev: false, xsect: false,
+    bankL: 0, bankR: 0 };
+  buildLoc = block.loc; buildBlockStart = block.startSeg;
+  dressSegment(seg, rel);
+  // Boundary tunnels: first/last 12 segments of every block (journey
+  // boundary / single-mode loop point sits mid-tunnel).
+  if (rel < 12 || rel >= blockLen - 12) seg.tunnel = true;
+  for (const r of L.tunnels) if (inRange(rel, r)) seg.tunnel = true;
+  for (const r of L.bridges) if (inRange(rel, r)) seg.bridge = true;
+  for (const r of L.elevated) {
+    if (inRange(rel, r)) {
+      seg.elev = true;
+      seg.bankL = bankFeather(i, block.startSeg + r[0], block.startSeg + r[1], -12);
+      seg.bankR = bankFeather(i, block.startSeg + r[0], block.startSeg + r[1], -12);
+    }
+  }
+  for (const c of L.cliffs) {
+    if (rel >= c.from && rel < c.to) {
+      const v = bankFeather(i, block.startSeg + c.from, block.startSeg + c.to, 18);
+      if (c.side <= 0) seg.bankL = v;
+      if (c.side >= 0) seg.bankR = v;
+    }
+  }
+  if (block.loc === 1) {
+    for (const r of L.bridges) {
+      if (inRange(rel, r)) {
+        seg.bankL = bankFeather(i, block.startSeg + r[0], block.startSeg + r[1], -25);
+        seg.bankR = bankFeather(i, block.startSeg + r[0], block.startSeg + r[1], -25);
+      }
+    }
+  }
+  if (block.loc === 2) {
+    seg.bankL = SEA_LEVEL - seg.y;
+    for (const r of L.bridges) if (inRange(rel, r)) seg.bankR = SEA_LEVEL - seg.y;
+  }
+  if (L.xsectEvery > 0 && rel >= L.xsectEvery && rel < blockLen - 12 && (rel - L.xsectEvery) % L.xsectEvery === 0 && !seg.tunnel) seg.xsect = true;
+  return seg;
+}
+function chunkIdOf(i) { return Math.floor(i / STREAM_CHUNK_SEGS); }
+function loadChunk(cid) {
+  if (streamChunks.has(cid)) return;
+  const start = cid * STREAM_CHUNK_SEGS, end = Math.min(start + STREAM_CHUNK_SEGS, trackSegCount);
+  const segs = [];
+  const spine = new Float32Array((end - start) * 3);
+  const banks = new Float32Array((end - start) * 2);
+  for (let i = start; i < end; i++) {
+    const seg = makeSegment(i);
+    segs.push(seg);
+    segments[i] = seg;
+    spine[(i - start) * 3] = 0; spine[(i - start) * 3 + 1] = seg.y; spine[(i - start) * 3 + 2] = -(i - start) * SEG_LEN;
+    banks[(i - start) * 2] = seg.bankL; banks[(i - start) * 2 + 1] = seg.bankR;
+  }
+  // Chunk-owned geometry: the section spine (centreline height + bank
+  // offsets). Allocated on load, disposed on unload — the section's GPU
+  // buffer lifecycle. Rendered meshes stay shared/pooled (see header).
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(spine, 3));
+  geo.setAttribute('aBank', new THREE.BufferAttribute(banks, 2));
+  streamChunks.set(cid, { segs, geo });
+  streamStats.loads++; streamStats.loadsThisFrame++;
+  streamStats.residentSegs += segs.length;
+  if (streamStats.residentSegs > streamStats.peakResidentSegs) streamStats.peakResidentSegs = streamStats.residentSegs;
+}
+function unloadChunk(cid) {
+  const chunk = streamChunks.get(cid);
+  if (!chunk) return;
+  chunk.geo.dispose();
+  streamStats.disposes++;
+  for (const seg of chunk.segs) delete segments[seg.index];
+  streamStats.residentSegs -= chunk.segs.length;
+  streamChunks.delete(cid);
+  streamStats.unloads++;
+}
+// Segment accessor: auto-loads the owning chunk on a miss (synchronous,
+// tiny), so no caller can ever read unloaded data.
+function getSeg(i) {
+  const idx = mod(i, trackSegCount);
+  const cid = chunkIdOf(idx);
+  if (!streamChunks.has(cid)) loadChunk(cid);
+  return segments[idx];
+}
+// Keep [base-BEHIND, base+AHEAD] resident; unload beyond the hysteresis
+// radii. Modular throughout (the track loops). Called once per tick before
+// updateRoad, and by buildTrack for the initial window.
+function updateStreaming(pos) {
+  streamStats.loadsThisFrame = 0;
+  if (!trackSegCount) return;
+  const baseIdx = mod(Math.floor(pos / SEG_LEN), trackSegCount);
+  // Unload first (hysteresis window strictly contains the load window, so
+  // this can never drop a chunk the load pass is about to need), then load.
+  for (const cid of [...streamChunks.keys()]) {
+    const chunk = streamChunks.get(cid);
+    let keep = false;
+    for (const seg of chunk.segs) {
+      const ahead = mod(seg.index - baseIdx, trackSegCount);
+      const behind = mod(baseIdx - seg.index, trackSegCount);
+      if (ahead <= STREAM_UNLOAD_AHEAD || behind <= STREAM_UNLOAD_BEHIND) { keep = true; break; }
+    }
+    if (!keep) unloadChunk(cid);
+  }
+  for (let o = -STREAM_LOAD_BEHIND; o <= STREAM_LOAD_AHEAD; o += STREAM_CHUNK_SEGS) loadChunk(chunkIdOf(mod(baseIdx + o, trackSegCount)));
+  loadChunk(chunkIdOf(mod(baseIdx + STREAM_LOAD_AHEAD, trackSegCount)));
+  loadChunk(chunkIdOf(mod(baseIdx - STREAM_LOAD_BEHIND, trackSegCount)));
+}
+function buildTrack(mode, locIdx) {
+  for (const cid of [...streamChunks.keys()]) unloadChunk(cid);
+  segments = [];
+  buildTrackMap(mode, locIdx);
+  segments.length = trackSegCount;   // sparse resident array (holes = unloaded)
   buildLoc = -1;
+  updateStreaming(0);
 }
 buildTrack(journeyMode ? 'journey' : 'single', activeLocIdx);
-function findSegment(z) { return segments[Math.floor(z / SEG_LEN) % segments.length]; }
+function findSegment(z) { return getSeg(Math.floor(z / SEG_LEN)); }
 // The location the player is driving through RIGHT NOW (journey mode: changes
 // at block boundaries; single mode: constant). Source of truth for traffic,
 // atmosphere, HUD, and perf-log location — never a separately stored flag.
@@ -1009,7 +1193,7 @@ roadGeo.setAttribute('uv', new THREE.BufferAttribute(roadUV, 2));
 roadGeo.setIndex(roadIdx);
 const roadCanvasTex = makeAsphaltTexture();
 const road = new THREE.Mesh(roadGeo, new THREE.MeshStandardMaterial({
-  map: roadCanvasTex, vertexColors: true,
+  map: roadCanvasTex, roughnessMap: crSurface, vertexColors: true,
   roughness: 0.92, metalness: 0.0, envMapIntensity: 0.25, side: THREE.DoubleSide
 }));
 road.frustumCulled = false;
@@ -1120,7 +1304,7 @@ const COL_MED_A = new THREE.Color(0x8f8c99), COL_MED_B = new THREE.Color(0x807d8
 const slotPose = [];
 for (let i = 0; i < DRAW + 2; i++) slotPose.push({ x: 0, y: 0, z: 0, curve: 0 });
 
-let baseSegment = segments[0], basePercent = 0;
+let baseSegment = getSeg(0), basePercent = 0;
 
 function updateRoad(position, playerX) {
   baseSegment = findSegment(position);
@@ -1128,14 +1312,14 @@ function updateRoad(position, playerX) {
   basePercent = segOffset / SEG_LEN;
   let x = 0, dx = -(baseSegment.curve * basePercent) * SEG_LEN;   // start slightly pre-bent
   for (let s = 0; s <= DRAW + 1; s++) {
-    const seg = segments[(baseSegment.index + s) % segments.length];
+    const seg = getSeg(baseSegment.index + s);
     slotPose[s].x = x; slotPose[s].y = seg.y; slotPose[s].z = -(s * SEG_LEN - segOffset);
     slotPose[s].curve = seg.curve;
     x += dx; dx += seg.curve * SEG_LEN;
   }
   for (let s = 0; s < DRAW; s++) {
-    const seg = segments[(baseSegment.index + s) % segments.length];
-    const farSeg = segments[(baseSegment.index + s + 1) % segments.length];
+    const seg = getSeg(baseSegment.index + s);
+    const farSeg = getSeg(baseSegment.index + s + 1);
     const near = slotPose[s], far = slotPose[s + 1];
     const b = s * VERTS_PER_SEG;
     const L = LOCATIONS[seg.loc];
@@ -1257,6 +1441,46 @@ function mergeParts(parts) {
   out.setAttribute('color', new THREE.BufferAttribute(col, 3));
   if (uv) out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   return out;
+}
+
+// FQ2 draw-call pass: merge the STATIC meshes under root by material
+// object (same material + same root space = one draw call instead of N).
+// Geometry is identical (mergeParts concatenates the original vertices
+// with baked transforms, UVs preserved) and materials are untouched, so
+// the merged mesh renders pixel-identically to the originals. Originals
+// are HIDDEN (visible=false), never removed: references keep working.
+// exclude: a Set of Object3D subtrees to leave alone (animated parts,
+// live-canvas screens). A mesh is skipped if it or any ancestor up to
+// root is in the set. Wiring-time only — never called per frame.
+// Returns the number of draw calls saved.
+function mergeStaticByMaterial(root, exclude) {
+  const excluded = exclude || new Set();
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const byMat = new Map();
+  const _rel = new THREE.Matrix4();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    let p = o, skip = false;
+    while (p && p !== root) { if (excluded.has(p)) { skip = true; break; } p = p.parent; }
+    if (skip) return;
+    if (!byMat.has(o.material)) byMat.set(o.material, []);
+    _rel.copy(invRoot).multiply(o.matrixWorld);
+    byMat.get(o.material).push({ mesh: o, matrix: _rel.clone() });
+  });
+  let saved = 0;
+  const _white = new THREE.Color(0xffffff);
+  for (const [mat, parts] of byMat) {
+    if (parts.length < 2) continue;
+    const merged = new THREE.Mesh(
+      mergeParts(parts.map((pt) => ({ geo: pt.mesh.geometry, matrix: pt.matrix, color: _white }))), mat);
+    merged.name = 'MergedStatic';
+    merged.userData.mergedStatic = true;
+    root.add(merged);
+    for (const pt of parts) pt.mesh.visible = false;
+    saved += parts.length - 1;
+  }
+  return saved;
 }
 
 // ============================== roadside props (pooled) ==============================
@@ -1537,13 +1761,19 @@ for (let i = 0; i < 10; i++) {
   const panel = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.3),
     new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false }));
   panel.position.y = 1.7; grp.add(panel);
-  const postL = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.6, 0.09), signPostMat);
-  postL.position.set(-0.9, 1.3, 0); grp.add(postL);
-  const postR = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.6, 0.09), signPostMat);
-  postR.position.set(0.9, 1.3, 0); grp.add(postR);
-  grp.userData.panel = panel; grp.userData.postL = postL; grp.userData.postR = postR;
+  grp.userData.panel = panel;
   grp.visible = false; scene.add(grp); signs.push(grp);
 }
+// FQ2: every sign post (10 signs x2) and mile-marker post (x6) is one
+// instance in a single InstancedMesh — updateProps writes the matrices
+// (mile posts reuse the sign-post box, scaled to 0.08 x 1.2 x 0.08).
+// Panels stay pooled meshes (their texture/geometry swap per variant).
+const SIGN_POST_N = 26;
+const signPostIM = new THREE.InstancedMesh(new THREE.BoxGeometry(0.09, 2.6, 0.09), signPostMat, SIGN_POST_N);
+signPostIM.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+signPostIM.frustumCulled = false;
+scene.add(signPostIM);
+for (let i = 0; i < SIGN_POST_N; i++) signPostIM.setMatrixAt(i, ZERO_MAT);
 // Small green mile markers (own pool, own textures)
 const mileTexs = [12, 27, 34, 48, 55, 63].map(n => makeSignTexture(g => {
   g.fillStyle = '#0d5c2e'; g.fillRect(0, 0, 256, 256);
@@ -1558,8 +1788,7 @@ for (let i = 0; i < 6; i++) {
   const panel = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 0.7),
     new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false }));
   panel.position.y = 1.2; grp.add(panel);
-  const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.2, 0.08), signPostMat);
-  post.position.set(0, 0.6, 0); grp.add(post);
+  // (post drawn by signPostIM — see above)
   grp.userData.panel = panel;
   grp.visible = false; scene.add(grp); mileMarkers.push(grp);
 }
@@ -1931,12 +2160,12 @@ function updateRain(dt) {
 }
 
 function updateProps(playerX) {
-  let pi = 0, pa = 0, gi = 0, mi = 0, si = 0, pn = 0, mk = 0, oi = 0, rk = 0, tu = 0, pl = 0, xi = 0, cf = 0;
+  let pi = 0, pa = 0, gi = 0, mi = 0, si = 0, pn = 0, mk = 0, oi = 0, rk = 0, tu = 0, pl = 0, xi = 0, cf = 0, spi = 0;
   bldgCount[0] = bldgCount[1] = bldgCount[2] = 0;
   roofCount = 0; antCount = 0; towCount = 0; beaconCount = 0;
   const glowsOn = perfValve.glowsOn;
   for (let s = 0; s < DRAW; s++) {
-    const seg = segments[(baseSegment.index + s) % segments.length];
+    const seg = getSeg(baseSegment.index + s);
     const pose = slotPose[s];
     // Tunnel segments carry ONLY tunnel rings + ceiling lights: every other
     // roadside prop would render inside the tube (the pylon/sign line at
@@ -1974,10 +2203,17 @@ function updateProps(playerX) {
       s.userData.panel.geometry = v.geo;
       s.userData.panel.material.map = v.tex;
       s.userData.panel.material.needsUpdate = true;
-      s.userData.postL.position.x = -(v.w / 2 - 0.15);
-      s.userData.postR.position.x = (v.w / 2 - 0.15);
       s.visible = true;
-      s.position.set(pose.x + seg.side * (ROAD_HALF + RUMBLE_W + 1.4) - playerX, pose.y, pose.z);
+      const sx = pose.x + seg.side * (ROAD_HALF + RUMBLE_W + 1.4) - playerX;
+      s.position.set(sx, pose.y, pose.z);
+      // FQ2: the two posts are instances (spread follows panel width).
+      const poff = v.w / 2 - 0.15;
+      _v1.set(sx - poff, pose.y + 1.3, pose.z);
+      _m4a.compose(_v1, _q1.identity(), _sOne);
+      signPostIM.setMatrixAt(spi++, _m4a);
+      _v1.set(sx + poff, pose.y + 1.3, pose.z);
+      _m4a.compose(_v1, _q1.identity(), _sOne);
+      signPostIM.setMatrixAt(spi++, _m4a);
     }
     // Small green mile markers on the right shoulder, every 50 segments
     if (seg.index % 50 === 25 && !seg.tunnel && mk < mileMarkers.length) {
@@ -1985,7 +2221,13 @@ function updateProps(playerX) {
       m.userData.panel.material.map = mileTexs[seg.index % mileTexs.length];
       m.userData.panel.material.needsUpdate = true;
       m.visible = true;
-      m.position.set(pose.x + (ROAD_HALF + RUMBLE_W + 0.9) - playerX, pose.y, pose.z);
+      const mx = pose.x + (ROAD_HALF + RUMBLE_W + 0.9) - playerX;
+      m.position.set(mx, pose.y, pose.z);
+      // FQ2: mile post = sign-post box scaled to 0.08 x 1.2 x 0.08.
+      _v1.set(mx, pose.y + 0.6, pose.z);
+      _s1.set(0.08 / 0.09, 1.2 / 2.6, 0.08 / 0.09);
+      _m4a.compose(_v1, _q1.identity(), _s1);
+      signPostIM.setMatrixAt(spi++, _m4a);
     } else if (seg.obj === 'pine' && !seg.tunnel && pn < PINE_N) {
       const idx = pn++;
       const psc = 0.8 + hash1(seg.index * 7) * 0.6;
@@ -2130,8 +2372,8 @@ function updateProps(playerX) {
     if (seg.tunnel && tu < TUNNEL_RING_N) {
       const ringIdx = tu++;
       const ahead = slotPose[s + 1];
-      const prevSeg = segments[(baseSegment.index + s - 1 + segments.length) % segments.length];
-      const nextSeg = segments[(baseSegment.index + s + 1) % segments.length];
+      const prevSeg = getSeg(baseSegment.index + s - 1);
+      const nextSeg = getSeg(baseSegment.index + s + 1);
       const isPortal = !prevSeg.tunnel || !nextSeg.tunnel;
       _e1.set(Math.atan((ahead.y - pose.y) / SEG_LEN), -Math.atan((ahead.x - pose.x) / SEG_LEN), 0);
       _q1.setFromEuler(_e1);
@@ -2170,6 +2412,22 @@ function updateProps(playerX) {
       postIM.setMatrixAt(idx, _m4a);
     }
   }
+  // FQ2: an InstancedMesh holding only zero-scale instances still costs
+  // a draw call — hide each roadside IM whose window count is zero
+  // (counts read here, before the zero-fill loops below consume them).
+  // glowQuads is shared with traffic and wetStreakIM is owned by the
+  // atmosphere update, so neither is toggled here.
+  pylonIM.visible = pi > 0;
+  propBlobs.visible = (pi + pa + pn + rk) > 0;
+  palmIM.visible = palmFrondIM.visible = pa > 0;
+  pineIM.visible = pn > 0;
+  rockIM.visible = rk > 0;
+  cliffIM.visible = cf > 0;
+  postIM.visible = mi > 0;
+  tunnelRingIM.visible = tunnelLightIM.visible = tu > 0;
+  pillarIM.visible = pl > 0;
+  signPostIM.visible = spi > 0;
+  for (; spi < SIGN_POST_N; spi++) signPostIM.setMatrixAt(spi, ZERO_MAT);
   for (; pi < PYLON_N; pi++) { pylonIM.setMatrixAt(pi, ZERO_MAT); glowQuads.setMatrixAt(pi, ZERO_MAT); propBlobs.setMatrixAt(pi, ZERO_MAT); wetStreakIM.setMatrixAt(pi, ZERO_MAT); }
   for (; pa < PALM_N; pa++) { palmIM.setMatrixAt(pa, ZERO_MAT); palmFrondIM.setMatrixAt(pa, ZERO_MAT); propBlobs.setMatrixAt(BLOB_PALM_BASE + pa, ZERO_MAT); }
   for (; pn < PINE_N; pn++) { pineIM.setMatrixAt(pn, ZERO_MAT); propBlobs.setMatrixAt(BLOB_PINE_BASE + pn, ZERO_MAT); }
@@ -2203,6 +2461,7 @@ function updateProps(playerX) {
   tunnelRingIM.instanceColor.needsUpdate = true;
   tunnelLightIM.instanceMatrix.needsUpdate = true;
   pillarIM.instanceMatrix.needsUpdate = true;
+  signPostIM.instanceMatrix.needsUpdate = true;
   for (let v = 0; v < 3; v++) {
     bldgMeshes[v].count = bldgCount[v];
     bldgMeshes[v].instanceMatrix.needsUpdate = true;
@@ -3169,9 +3428,9 @@ camera.add(cockpit);
   const ventTex = new THREE.CanvasTexture(ventCv); ventTex.colorSpace = THREE.SRGBColorSpace;
   const ventMat = new THREE.MeshStandardMaterial({ map: ventTex, roughness: 0.7, metalness: 0.2 });
   const dashMat = new THREE.MeshStandardMaterial({ map: grainTex, roughness: 0.85, metalness: 0.05, envMapIntensity: 0.4 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x2a2a38, roughness: 0.4, metalness: 0.6, envMapIntensity: 0.8 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x41464b, roughness: 0.62, metalness: 0.52, roughnessMap: crSurface, envMapIntensity: 0.8 });
   const hoodMat = new THREE.MeshPhysicalMaterial({
-    color: 0xe8442e, metalness: 0.15, roughness: 0.28,
+    color: 0x9b3024, metalness: 0.24, roughness: 0.33,
     clearcoat: 1.0, clearcoatRoughness: 0.1, envMapIntensity: 1.3
   });
   const mirrorMat = new THREE.MeshStandardMaterial({ color: 0x9fb6c9, metalness: 1.0, roughness: 0.08, envMapIntensity: 1.6 });
@@ -3181,6 +3440,13 @@ camera.add(cockpit);
   const dashTop = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.04, 0.5), dashTopMat);
   dashTop.position.set(0, -0.36, -0.66); dashTop.rotation.x = -0.30;
   cockpit.add(dashTop);
+  // Sculpted cowl above the instrument cluster, kept below the road sightline.
+  const cowlGeometry = new THREE.CylinderGeometry(0.23, 0.25, 0.13, 12, 1, false, 0, Math.PI);
+  const cowl = new THREE.Mesh(cowlGeometry, dashMat);
+  cowl.rotation.x = Math.PI / 2;
+  cowl.scale.y = 0.8;
+  cowl.position.set(0, -0.45, -0.72);
+  cockpit.add(cowl);
   const ambStripMat = new THREE.MeshBasicMaterial({ color: 0xffe6b8, transparent: true, opacity: 0.35, toneMapped: false });
   const ambStrip = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.015, 0.015), ambStripMat);
   ambStrip.position.set(0, -0.345, -0.90); ambStrip.rotation.x = -0.30;
@@ -3253,6 +3519,10 @@ camera.add(cockpit);
     const btn = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.03, 0.015), dashMat);
     btn.position.set(bx, -0.075, 0.028); wheelSpin.add(btn);
   });
+  // FQ2: merge the wheel's own static parts by material inside the spin
+  // group (hub+buttons share dashMat; cap+spokes share trimMat) — the
+  // merged meshes still ride wheelSpin, so steering is unchanged.
+  mergeStaticByMaterial(wheelSpin, null);
   wheelTilt.add(wheelSpin);
   // Paddle shifters (column-mounted: fixed to the tilt group, NOT the spin group)
   const paddleGeo = mergeParts([
@@ -3317,6 +3587,13 @@ camera.add(cockpit);
     new THREE.MeshBasicMaterial({ map: conTex, toneMapped: false }));
   conScreen.position.set(0, -0.605, -0.42); conScreen.rotation.x = -1.29;
   cockpit.add(conScreen);
+  // FQ2: merge the cockpit's static trim by material (dash/cowl/mirror
+  // frame+stem/door trims/pillars/header share dashMat; door strips +
+  // paddles share trimMat; hood+crease share hoodMat; vents share
+  // ventMat). The spinning wheel, the opacity-driven ambient strip, and
+  // the console screen stay separate; the dash screen, gauge cluster,
+  // and headlight beams are added later and are never merged.
+  mergeStaticByMaterial(cockpit, new Set([wheelSpin, ambStrip, conScreen]));
 }
 // Red crash flash (camera-space quad)
 const flashMat = new THREE.MeshBasicMaterial({ color: 0xff2233, transparent: true, opacity: 0, depthTest: false, toneMapped: false });
@@ -4092,6 +4369,7 @@ function updateAimOverlay() {
   const distLine = ps.n
     ? 'p50 ' + ps.p50 + ' p95 ' + ps.p95 + ' p99 ' + ps.p99 + ' ms · >13.9 ' + ps.pctOver139 + '% · ' + ps.rollingFps + ' FPS (rolling)'
     : 'no gameplay frames recorded yet';
+  const snap = streamingSnapshot();
   dbgOverlay.textContent =
     'STEER raw ' + dbgInputSteer.toFixed(3) + '  smooth ' + steerSmooth.toFixed(3) +
     '  hand ' + (steerHand || '-') +
@@ -4099,6 +4377,7 @@ function updateAimOverlay() {
     '\nplayerX ' + playerX.toFixed(2) + '  speed ' + (speed * 2.23694).toFixed(0) + ' MPH' +
     '\nvalve L' + perfValve.level + '  EMA ' + perfValve.ema.toFixed(1) + ' ms' +
     '\n' + distLine +
+    '\nstream ' + snap.residentChunks + 'ch ' + snap.residentSegs + '/' + snap.totalSegs + ' seg · loads ' + snap.loads + ' unloads ' + snap.unloads + ' disposes ' + snap.disposes +
     '\ngas ' + dbgXR.gas.toFixed(2) + ' brake ' + dbgXR.brake.toFixed(2) + ' src ' + dbgXR.sources + ' edge ' + dbgXR.lastEdge +
     '\nassets: ' + assetLoadStatus + (kenneyCarsOn ? ' · kenney cars ON' : ' · procedural cars') + (kenneyNatureOn ? ' · kenney nature ON' : ' · procedural nature') + (asphaltOn ? ' · photo asphalt ON' : ' · canvas asphalt');
 }
@@ -4257,9 +4536,10 @@ function renderPerfSummary() {
   const el = document.getElementById('perfSummary');
   if (!el) return;
   const ps = frameRingStats();
+  const snap = streamingSnapshot();
   const live = ps.n
-    ? 'Live (this page load, ' + ps.n + ' frames): p50 ' + ps.p50 + ' ms · p95 ' + ps.p95 + ' ms · p99 ' + ps.p99 + ' ms · ' + ps.pctOver139 + '% over 13.9 ms · ' + ps.rollingFps + ' FPS (rolling) · draw calls ' + lastDrawCalls + '. '
-    : '';
+    ? 'Live (this page load, ' + ps.n + ' frames): p50 ' + ps.p50 + ' ms · p95 ' + ps.p95 + ' ms · p99 ' + ps.p99 + ' ms · ' + ps.pctOver139 + '% over 13.9 ms · ' + ps.rollingFps + ' FPS (rolling) · draw calls ' + lastDrawCalls + '. Streamed world: ' + snap.residentSegs + '/' + snap.totalSegs + ' segments resident (' + snap.residentChunks + ' chunks). '
+    : 'Streamed world: ' + snap.residentSegs + '/' + snap.totalSegs + ' segments resident (' + snap.residentChunks + ' chunks). ';
   const log = loadPerfLog();
   if (!log.length) { el.textContent = live + 'No performance sessions logged yet — drive a session and the summary appears here.'; return; }
   const s = log[log.length - 1];
@@ -4298,6 +4578,9 @@ function exportPerfLog() {
         foveation: perfValve.foveation[perfValve.level]
       },
       drawCalls: lastDrawCalls,
+      // §7 streamed-world residency (guarded: the FQ1 test harness extracts
+      // this function without the streaming module).
+      streaming: (typeof streamingSnapshot === 'function' ? streamingSnapshot() : null),
       frameStats: frameRingStats(),
       frameTimesMs: frameRingOrdered(),
       sessions: loadPerfLog()
@@ -4476,15 +4759,22 @@ function updateStreaks(dt, sp) {
 
 // Headlights: one real spotlight (no shadows) + a soft light pool on the road ahead
 // Headlight beams: visible additive cones at dusk (fake volumetrics, cheap)
+// FQ2: the two cones share one material and one merged geometry (they
+// always fade and toggle together) — one draw call instead of two.
+// headlightBeams keeps its array shape so the opacity/visibility sites
+// below work unchanged.
 const headlightBeams = [];
-[-1, 1].forEach(sd => {
-  const beam = new THREE.Mesh(new THREE.ConeGeometry(1.35, 9, 20, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, fog: false }));
-  beam.rotation.x = -Math.PI / 2 - 0.06;
-  beam.position.set(sd * 0.35, -0.62, -5.0);
-  cockpit.add(beam);
-  headlightBeams.push(beam);
-});
+{
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, fog: false });
+  const beamGeo = mergeParts([-1, 1].map(sd => ({
+    geo: new THREE.ConeGeometry(1.35, 9, 20, 1, true),
+    matrix: m4(sd * 0.35, -0.62, -5.0, -Math.PI / 2 - 0.06, 0, 0, 1, 1, 1),
+    color: new THREE.Color(0xffffff)
+  })));
+  const beams = new THREE.Mesh(beamGeo, beamMat);
+  cockpit.add(beams);
+  headlightBeams.push(beams);
+}
 
 // Wind speed particles: tiny cyan motes streaming past at speed (dolly-attached,
 // so they ride with the player and recycle forward — zero treadmill math)
@@ -4959,6 +5249,7 @@ function tick() {
 
   // --- world rebuild (treadmill: road/props/traffic move around the player) ---
   camera.getWorldQuaternion(camQuat);   // billboard glow quads need it
+  updateStreaming(position);   // §7: keep the load window resident before any read
   updateRoad(position, playerX);
   updateProps(playerX);
   updateTraffic(dt, position);
@@ -4979,7 +5270,7 @@ function tick() {
 
   // --- rig placement ---
   const pSeg = findSegment(position);
-  const pNext = segments[(pSeg.index + 1) % segments.length];
+  const pNext = getSeg(pSeg.index + 1);
   const roadY = lerp(pSeg.y, pNext.y, basePercent);
   dolly.position.y = roadY;
   sunLight.position.set(sunOff.x, roadY + sunOff.y, sunOff.z);

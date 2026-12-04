@@ -52,7 +52,11 @@
   @media (max-width: 520px) {
     #hud { font-size: 13px; padding: 6px 9px; }
   }
+
+  #vrBtn, #startBtn { max-inline-size: 100%; min-block-size: 44px; margin-inline: auto; }
+  #vrBtn:focus-visible, #startBtn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 </style>
+<meta name="arcade-revision" content="CR1-preview">
 </head>
 <body>
 <canvas id="c"></canvas>
@@ -84,8 +88,11 @@
   No lives, no fail state — play as long as you like, rounds keep coming.</p>
   <p class="sub" style="font-size:12px;color:#7fb8d8">Models: “Mallard duck” &amp; “Duck” (Canada goose) by Poly by Google, CC-BY 3.0; dog &amp; shotgun by Quaternius, CC0 — via Poly Pizza. Add ?debug to the URL for the aim + performance diagnostics.</p>
   <p class="sub" id="perfLast" style="font-size:13px;color:#9fd8ff">Performance: no session logged yet.</p>
+  <p class="sub" id="perfLive" style="font-size:13px;color:#9fd8ff">Build MARSH-FQ1-20261116 · no frames recorded yet.</p>
   <p class="sub" style="font-size:12px;color:#7fb8d8">Session performance (frame times + valve level) is logged locally on this device only — nothing is sent anywhere.</p>
+  <button class="btn" id="exportPerfBtn" style="padding:10px 20px;font-size:16px">EXPORT PERF LOG</button>
   <button class="btn" id="soundBtn" style="padding:10px 20px;font-size:16px">SOUND: ON</button>
+  <p class="sub" id="buildIdLine" style="font-size:12px;color:#7fb8d8">Build MARSH-FQ1-20261116</p>
   <p class="backlink"><a href="./">← Danny's Arcade</a></p>
   </div>
 </div>
@@ -98,6 +105,11 @@
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// FQ1 build ID (Finished-Quality Program, 2026-11-16): shown in the menu
+// footer + the perf line + the perf-log export, so Danny can confirm which
+// build he is testing. Bump on every shipped change to this file.
+const BUILD_ID = 'MARSH-FQ1-20261116';
 
 // ROUND 2 REBUILD (Nov 15, 2026) — Marsh Shot VR under the Cinematic
 // Realism Standard v1.3. Owner verdict Nov 15: aiming "completely off" and
@@ -154,6 +166,52 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 const scene = new THREE.Scene();
+
+// Small, deterministic surface detail. Linear color space also lets the map drive roughness.
+const crSurface = (() => {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  let seed = 82741;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const grain = seed >>> 27;
+      const band = Math.round(12 * Math.sin(y * Math.PI / 16));
+      const value = 204 + band + grain;
+      const offset = (y * size + x) * 4;
+      data[offset] = data[offset + 1] = data[offset + 2] = value;
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+})();
+
+// Weathered shoreline driftwood
+{
+  const geometry = new THREE.CylinderGeometry(0.73, 1, 1, 7);
+  const finish = new THREE.MeshStandardMaterial({
+    color: 0x4c4536, map: crSurface, roughness: 0.86
+  });
+  const scenery = new THREE.InstancedMesh(geometry, finish, 24);
+  const object = new THREE.Object3D();
+  for (let i = 0; i < scenery.count; i++) {
+    const side = i % 2 ? 1 : -1;
+    object.position.set(side * (10 + i % 7 * 2.2), 0.16, -8 - i * 1.45);
+    object.scale.set(0.14 + i % 4 * 0.05, 1.5 + i % 6 * 0.3, 0.18);
+    object.rotation.set(Math.PI * 0.49, 0, i * 1.23);
+    object.updateMatrix();
+    scenery.setMatrixAt(i, object.matrix);
+  }
+  scenery.instanceMatrix.needsUpdate = true;
+  scene.add(scenery);
+}
+
 scene.fog = new THREE.FogExp2(0xbcd6e8, 0.006); // pale horizon haze, slightly warm to match the golden-hour horizon. Density 0.006 (was 0.004): at 78 m a bird is ~20% fogged and at 110 m ~35% — distant departures genuinely fade into the haze instead of popping out of a clear sky — while the near treeline (170 m) still reads as a hazed layer and the 25–45 m shooting window stays clear (≤7%).
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 600);
 camera.position.set(0, 1.6, 0);
@@ -373,7 +431,7 @@ const shimmerBase = []; // {x, z, w, speed} per sparkle line — drifted in tick
   // reference). The ripple canvas doubles as the roughness map: its pale
   // streaks read as slightly rougher patches.
   const water = new THREE.Mesh(new THREE.PlaneGeometry(900, 500),
-    new THREE.MeshStandardMaterial({ map: waterTex, color: 0x4a9ec2, roughness: 0.32, metalness: 0.55, roughnessMap: waterTex, normalMap: waterNormalTex, normalScale: new THREE.Vector2(0.8, 0.8) }));
+    new THREE.MeshStandardMaterial({ map: waterTex, color: 0x709992, roughness: 0.46, metalness: 0.12, roughnessMap: waterTex, normalMap: waterNormalTex, normalScale: new THREE.Vector2(0.8, 0.8) }));
   water.rotation.x = -Math.PI / 2; water.position.set(0, 0, -140);
   scene.add(water);
   const streakCv = document.createElement('canvas'); streakCv.width = 64; streakCv.height = 256;
@@ -591,7 +649,7 @@ const clouds = [];
   }
   scene.add(trunks, crowns);
   // Low rolling hills along the horizon — a clean distant-land band.
-  const hillMat = new THREE.MeshStandardMaterial({ color: 0x3d7a44, roughness: 1, metalness: 0 });
+  const hillMat = new THREE.MeshStandardMaterial({ color: 0x374d38, roughness: 1, metalness: 0, map: crSurface });
   const hillDefs = [[-150, 85], [0, 95], [150, 80], [-260, 70], [260, 70]];
   const hills = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 20, 12), hillMat, hillDefs.length);
   hillDefs.forEach(([x, r], i) => {
@@ -1948,6 +2006,8 @@ function perfSessionStart() {
   if (perfSession.active) return; // restarts continue the same sitting
   perfSession.active = true;
   perfSession.startT = performance.now();
+  perfSessionWallStart = new Date().toISOString(); // FQ1: wall-clock start for the export
+  frameRing.length = 0; maxDrawCalls = 0; lastDrawCalls = 0; updatePerfLive(); // FQ1: fresh distribution per sitting
   perfSession.samples.length = 0;
   perfSession.sampleT = 0;
   perfSession.valveSec = [0, 0, 0];
@@ -2003,6 +2063,110 @@ function showLastPerfSummary() {
 }
 showLastPerfSummary(); // menu shows the previous session before play starts
 window.addEventListener('pagehide', perfSessionFlush);
+
+// ============================== FQ1: build ID + perf-log export (2026-11-16) ==============================
+// Finished-Quality Program §1/§5/§6: the build ID is shown in the menu
+// footer + the perf line so Danny can confirm what he is testing, and the
+// per-frame ring buffer + EXPORT PERF LOG button replace the withdrawn
+// assumption that anyone can read this device's localStorage remotely —
+// the downloaded JSON file IS the delivery mechanism.
+// The ring buffer records RAW per-frame times (unclamped dt) during active
+// play only, on the same warm-up gate as the valve feed (2 s at session
+// start / resume — load hitches are not gameplay frame time). Big hitch
+// frames ARE recorded (no 100 ms cap): the distribution must show real
+// stalls, not hide them. The valve's own EMA feeding is untouched — this
+// is a measurement log, not a control signal. Draw calls are
+// renderer.info.render.calls sampled after each frame's render (both eyes
+// while presenting, single view on desktop).
+const FRAME_RING_MAX = 3600; // last 3600 frames (~50 s at 72 FPS)
+const frameRing = [];
+let perfSessionWallStart = null;
+let lastDrawCalls = 0, maxDrawCalls = 0, perfLiveTick = 0;
+function perfFrameRecord(rawMs) {
+  frameRing.push(Math.round(rawMs * 100) / 100);
+  if (frameRing.length > FRAME_RING_MAX) frameRing.shift();
+  if (++perfLiveTick >= 60) { perfLiveTick = 0; updatePerfLive(); }
+}
+function perfDist() {
+  const n = frameRing.length;
+  if (!n) return null;
+  const s = frameRing.slice().sort((a, b) => a - b);
+  const pct = (q) => s[Math.min(n - 1, Math.floor(n * q))];
+  let over = 0, sum = 0;
+  for (const v of frameRing) { sum += v; if (v > 13.9) over++; }
+  const tail = frameRing.slice(-60);
+  let tailSum = 0;
+  for (const v of tail) tailSum += v;
+  return {
+    frames: n,
+    p50: Math.round(pct(0.50) * 10) / 10,
+    p95: Math.round(pct(0.95) * 10) / 10,
+    p99: Math.round(pct(0.99) * 10) / 10,
+    mean: Math.round(sum / n * 10) / 10,
+    min: s[0],
+    max: s[n - 1],
+    over13_9Pct: Math.round(over / n * 1000) / 10,
+    rollingFps: Math.round(1000 / (tailSum / tail.length) * 10) / 10,
+    drawCallsLast: lastDrawCalls,
+    drawCallsMax: maxDrawCalls
+  };
+}
+function updatePerfLive() {
+  try {
+    const el = document.getElementById('perfLive');
+    if (!el) return;
+    const d = perfDist();
+    if (!d) { el.textContent = 'Build ' + BUILD_ID + ' · no frames recorded yet — play a session, then tap EXPORT PERF LOG.'; return; }
+    el.textContent = 'Build ' + BUILD_ID + ' · ' + d.frames + ' frames · p50 ' + d.p50 + ' ms · p95 ' + d.p95 + ' ms · p99 ' + d.p99 + ' ms · >13.9 ms ' + d.over13_9Pct + '% · rolling FPS ' + d.rollingFps + ' · draw calls ' + d.drawCallsLast + ' (max ' + d.drawCallsMax + ')';
+  } catch (e) { /* perf display must never break the game */ }
+}
+function exportPerfLog() {
+  try {
+    if (!frameRing.length) { setStatus('No frames recorded yet — play a session first, then export.'); return; }
+    const d = perfDist();
+    const payload = {
+      game: 'Marsh Shot VR',
+      buildId: BUILD_ID,
+      exportedAt: new Date().toISOString(),
+      sessionStart: perfSessionWallStart,
+      stats: d,
+      device: {
+        userAgent: (typeof navigator !== 'undefined' && navigator.userAgent) || null,
+        hardwareConcurrency: (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || null,
+        deviceMemoryGB: (typeof navigator !== 'undefined' && navigator.deviceMemory) || null,
+        xrPresenting: renderer.xr.isPresenting,
+        viewport: window.innerWidth + 'x' + window.innerHeight
+      },
+      notes: [
+        'Frame times are raw per-frame deltas (ms) during active play, after a 2 s warm-up skip at session start / resume; hitch frames are included, not capped.',
+        'p50/p95/p99 are percentiles of the recorded frames; over13_9Pct is the share of frames slower than 13.9 ms (the 72 FPS budget).',
+        'rollingFps is 1000 / mean of the last 60 recorded frames — a rolling window, not a session average.',
+        'drawCalls are renderer.info.render.calls after each frame render (both eyes while presenting; single view on desktop).',
+        'No FPS claim is made from desktop runs — Quest 2 headset numbers come from Danny\'s sessions.'
+      ],
+      frameTimesMs: frameRing.slice()
+    };
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fname = 'marsh-shot-vr-perf-' + BUILD_ID + '-' + stamp + '.json';
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setStatus('Perf log downloaded: ' + fname + ' (' + d.frames + ' frames).');
+  } catch (e) { try { setStatus('Perf log export failed: ' + (e && e.message ? e.message : e)); } catch (e2) {} }
+}
+// Menu wiring (FQ1): build-ID footer + export button + initial perf line.
+(function fq1MenuInit() {
+  try {
+    const b = document.getElementById('buildIdLine');
+    if (b) b.textContent = 'Build ' + BUILD_ID;
+    const btn = document.getElementById('exportPerfBtn');
+    if (btn) btn.addEventListener('click', exportPerfLog);
+    updatePerfLive();
+  } catch (e) { /* menu extras must never break the game */ }
+})();
 
 // ============================== synthesized audio (no samples) ==============================
 // Spatial audio: quacks and barks route through HRTF panners at their world
@@ -2993,7 +3157,11 @@ const clock = new THREE.Clock();
 let elapsed = 0;
 let frameNo = 0; // frame counter (drives the distant-bird wing LOD stagger)
 function tick() {
-  const dt = Math.min(clock.getDelta(), 0.05);
+  // FQ1: rawDt is the UNCLAMPED frame time — the perf ring buffer must see
+  // real hitches (the 50 ms clamp below would hide them; Star Strike hit
+  // exactly this in Nov 15 verification). Gameplay still uses clamped dt.
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.05);
   elapsed += dt;
   frameNo++;
   for (const c of clouds) {
@@ -3014,7 +3182,8 @@ function tick() {
     else duckTick(dt, elapsed);
     updateDog(dt, elapsed); // the dog watches the hunt in both modes
     // Valve EMA is fed ONLY during active play, after the warm-up window.
-    if (perfWarmup > 0) perfWarmup -= dt; else perfValve.update(dt);
+    // FQ1 ring buffer feeds on the same gate (raw per-frame times).
+    if (perfWarmup > 0) perfWarmup -= dt; else { perfValve.update(dt); perfFrameRecord(rawDt * 1000); }
     // Local perf capture: 1 sample/s + time-in-valve-level, same branch.
     perfSessionTick(dt);
     // Distant chirps + the wind bed's slow swell — ambient audio, play only.
@@ -3032,6 +3201,9 @@ function tick() {
   if (S.mode === 'play') hudMesh.visible = renderer.xr.isPresenting;
   updateHUD();
   renderer.render(scene, camera);
+  // FQ1: draw-call sample for the perf log (gameplay only; info counts both
+  // eyes while presenting — see the export notes).
+  if (perfSession.active) { lastDrawCalls = renderer.info.render.calls; if (lastDrawCalls > maxDrawCalls) maxDrawCalls = lastDrawCalls; }
 }
 renderer.setAnimationLoop(tick);
 window.addEventListener('resize', () => {

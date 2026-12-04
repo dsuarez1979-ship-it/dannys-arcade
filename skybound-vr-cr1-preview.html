@@ -131,6 +131,7 @@
     <details><summary>Controls &amp; comfort</summary>
     <p><b>Quest 2:</b> left stick steers, right trigger accelerates, left trigger brakes. Right stick trims speed and snap-turns. B/Y pauses. A/X recenters.</p>
     <p><b>Desktop:</b> W/S speed, A/D bank, arrows pitch/turn, drag to look. Space launches; P pauses; M mutes.</p>
+    <p><b>To land:</b> slow down, fly low over flat land, and hold the stick down (desktop: hold ↓).</p>
     <p class="small">Flight and sound controls are in the in-world menu. Stop if you feel uncomfortable. Performance logs stay on your device — tap EXPORT PERF LOG above to download the session log.</p></details>
     <p class="backlink"><a href="./">← Danny's Arcade</a></p>
     <p class="small" id="buildIdLine">Build SKYBOUND-FQ1-CR1-20261116</p>
@@ -6061,7 +6062,7 @@ function drawMenu() {
   g.fillText('VR: left stick steers · triggers speed up / slow down · B/Y pauses · A/X recenters', 512, 540);
   g.fillText('Desktop: W/S speed · A/D bank · arrows pitch · drag mouse to look · Space launches', 512, 568);
   g.font = '400 18px Arial'; g.fillStyle = '#8a8f9e';
-  g.fillText('No lives, no game over — a flight experience. Music + sound synthesized live.', 512, 600);
+  g.fillText('To land: slow, low over flat land, hold stick down (↓) · No lives, no game over.', 512, 600);
   g.font = '400 16px Arial';
   g.fillText('Build ' + BUILD_ID + ' · Session performance is logged locally on this device only.', 512, 624);
   menuTex.needsUpdate = true;
