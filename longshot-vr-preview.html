@@ -40,6 +40,15 @@
   }
   #panel .wpnBtn.sel { background:rgba(255,126,71,.25); border-color:#ffd319; box-shadow:0 0 18px rgba(255,211,25,.4); }
   #panel .wpnBtn b { display:block; font-size:15px; color:#ffd319; letter-spacing:1px; }
+  /* Mode buttons mirror wpnBtn but carry their own class: selectWeapon
+     toggles .sel across ALL .wpnBtn elements by index, so sharing the
+     class would make weapon and mode selection fight. */
+  #panel .modeBtn {
+    cursor:pointer; color:#ffeedd; background:rgba(20,10,4,.7); border:2px solid #ff7e47;
+    border-radius:10px; padding:10px 12px; font-size:13px; line-height:1.4; min-width:140px;
+  }
+  #panel .modeBtn.sel { background:rgba(255,126,71,.25); border-color:#ffd319; box-shadow:0 0 18px rgba(255,211,25,.4); }
+  #panel .modeBtn b { display:block; font-size:15px; color:#ffd319; letter-spacing:1px; }
   #vrBtn {
     margin-top:16px; font-size:clamp(18px, 3.4vw, 22px); font-weight:800; letter-spacing:2px; cursor:pointer;
     color:#1a0e08; background:linear-gradient(92deg,#ffd319,#ff7e47); border:none; border-radius:12px;
@@ -101,18 +110,24 @@
     #hud { font-size:12px; }
     #banner { font-size:20px; }
   }
+
+  #vrBtn, #startBtn { max-inline-size: 100%; min-block-size: 44px; margin-inline: auto; }
+  #vrBtn:focus-visible, #startBtn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 </style>
 <script type="importmap">
 {"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}
 </script>
+<meta name="arcade-revision" content="CR1-preview">
 </head>
 <body>
 
 <div id="panel">
   <div class="box">
     <h1>LONGSHOT</h1>
-    <div class="sub">Mountain pass defense</div>
-    <p>Armored raiders are closing on your lookout. Point your controller and fire before they reach the perimeter. Each raider stopped earns 25 points.</p>
+    <div class="sub" id="modeSub">An original VR mountain sniper range — endless targets, no fail state, ever</div>
+    <p id="modeDesc">You hold a fixed firing position on a golden-hour mountain range. Steel plates at <b>100 / 300 / 600 yards</b>, sliding movers, pop-ups behind the berms, and drifting balloons — farther targets score more, and the wind pushes long shots sideways, so read the flags and compensate.</p>
+    <p><b>Game mode</b> (switch in-game with <b>Y</b> / <b>T</b>):</p>
+    <div class="wpnRow" id="modeRow"></div>
     <button id="vrBtn">ENTER VR</button>
     <div id="status"></div>
     <div id="perfSummary"></div>
@@ -120,9 +135,9 @@
     <button id="exportBtn">EXPORT PERF LOG</button>
     <p><b>Pick your rifle</b> (or cycle in-game with <b>B</b>):</p>
     <div class="wpnRow" id="wpnRow"></div>
-    <p><b>VR:</b> aim with the <b>right controller</b> &nbsp;·&nbsp; <b>Right trigger</b> fires &nbsp;·&nbsp; <b>Hold squeeze or A</b> = scope (aim snaps to scope center) &nbsp;·&nbsp; guns are <b>always loaded — no reloading, ever</b> &nbsp;·&nbsp; <b>B</b> cycles rifles &nbsp;·&nbsp; <b>Right stick click</b> pauses &nbsp;·&nbsp; <b>Left stick click</b> mutes</p>
-    <p><b>Desktop:</b> mouse aims &nbsp;·&nbsp; click fires &nbsp;·&nbsp; hold right-click or Shift = scope &nbsp;·&nbsp; always loaded, no reloading &nbsp;·&nbsp; 1–4 switch rifles &nbsp;·&nbsp; M mutes &nbsp;·&nbsp; P pauses &nbsp;·&nbsp; R resets score (when paused)</p>
-    <p class="small">The HUD counts raiders stopped and perimeter breaches. Reinforcements arrive throughout the session.</p>
+    <p><b>VR:</b> aim with the <b>right controller</b> &nbsp;·&nbsp; <b>Right trigger</b> fires &nbsp;·&nbsp; <b>Hold squeeze or A</b> = scope (aim snaps to scope center) &nbsp;·&nbsp; guns are <b>always loaded — no reloading, ever</b> &nbsp;·&nbsp; <b>B</b> cycles rifles &nbsp;·&nbsp; <b>Y</b> switches mode (Range / Raiders) &nbsp;·&nbsp; <b>Right stick click</b> pauses &nbsp;·&nbsp; <b>Left stick click</b> mutes</p>
+    <p><b>Desktop:</b> mouse aims &nbsp;·&nbsp; click fires &nbsp;·&nbsp; hold right-click or Shift = scope &nbsp;·&nbsp; always loaded, no reloading &nbsp;·&nbsp; 1–4 switch rifles &nbsp;·&nbsp; T switches mode &nbsp;·&nbsp; M mutes &nbsp;·&nbsp; P pauses &nbsp;·&nbsp; R resets score (when paused)</p>
+    <p class="small" id="modeSmall">Targets respawn endlessly and your score only ever climbs. There is no fail screen and no end — shoot as long as you like.</p>
     <p class="small">Session performance (frame times + quality level only) is logged locally on this device. Nothing leaves the device. After a session, <b>EXPORT PERF LOG</b> downloads the frame-time record as a JSON file — that file is how performance is reported back.</p>
   </div>
 </div>
@@ -170,7 +185,15 @@ import * as THREE from 'three';
 // scope is a real render-target scope (D-1 fix) — the old camera.fov write
 // is gone (r160 overwrites it every frame while presenting, see the scope
 // section below).
-const BUILD_ID = 'LONGSHOT-RAIDERS-20261121';
+// MODES (Dec 4, 2026 — Danny's call): the FQ2 range build and the live
+// RAIDERS build are merged into ONE game with two selectable modes —
+// Range (plates / movers / pop-ups / balloons) and Raiders (armored
+// sentries closing on the lookout). Pick on the start menu; switch
+// in-game with Y (left controller) or T (desktop). Both modes endless,
+// no fail state. The raider sentries, walk/breach logic, box hit test
+// and HUD wording are carried over verbatim from LONGSHOT-RAIDERS-
+// 20261121; everything else is the FQ2 range build.
+const BUILD_ID = 'LONGSHOT-MODES-20261204';
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 // Debug toggles (URL params, ALL OFF by default — normal play shows no
@@ -496,6 +519,52 @@ function pulseHaptics(hand, strength, ms) {
 try { renderer.xr.setFoveation(0); } catch (e) { /* best-effort */ }
 
 const scene = new THREE.Scene();
+
+// Small, deterministic surface detail. Linear color space also lets the map drive roughness.
+const crSurface = (() => {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  let seed = 82741;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const grain = seed >>> 27;
+      const band = Math.round(12 * Math.sin(y * Math.PI / 16));
+      const value = 204 + band + grain;
+      const offset = (y * size + x) * 4;
+      data[offset] = data[offset + 1] = data[offset + 2] = value;
+      data[offset + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  return texture;
+})();
+
+// Weathered range boundary posts
+{
+  const geometry = new THREE.CylinderGeometry(0.85, 1, 1, 6);
+  const finish = new THREE.MeshStandardMaterial({
+    color: 0x6b5843, map: crSurface, roughness: 0.86
+  });
+  const scenery = new THREE.InstancedMesh(geometry, finish, 34);
+  const object = new THREE.Object3D();
+  for (let i = 0; i < scenery.count; i++) {
+    const side = i % 2 ? 1 : -1;
+    object.position.set(side * (30 + i % 4), 0.75, -18 - Math.floor(i / 2) * 7);
+    object.scale.set(0.14, 1.5, 0.14);
+    object.rotation.z = Math.sin(i * 2.4) * 0.09;
+    object.updateMatrix();
+    scenery.setMatrixAt(i, object.matrix);
+  }
+  scenery.instanceMatrix.needsUpdate = true;
+  scene.add(scenery);
+}
+
 scene.background = new THREE.Color(0x2a1608);
 scene.fog = new THREE.Fog(0x3a2410, 120, 420);
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 900);
@@ -809,7 +878,7 @@ function addBlobShadow(x, z, w, d) {
 }
 
 // Firing line: wooden bench + sandbags in front of the player.
-const benchMat = new THREE.MeshStandardMaterial({ color: 0x5a3a1e, roughness: 0.9 });
+const benchMat = new THREE.MeshStandardMaterial({ color: 0x665039, roughness: 0.94, map: crSurface });
 const bench = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.12, 0.7), benchMat);
 bench.position.set(0, -0.55, -1.4); scene.add(bench);
 const benchLegL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.0, 0.6), benchMat);
@@ -1052,7 +1121,7 @@ LANES.forEach(L => {
 // they never occlude a target.
 {
   const scrubGeo = new THREE.IcosahedronGeometry(0.5, 0);
-  const scrubMat = new THREE.MeshStandardMaterial({ color: 0x4a5226, roughness: 1 });
+  const scrubMat = new THREE.MeshStandardMaterial({ color: 0x5e633e, roughness: 1, map: crSurface });
   const spots = [];
   LANES.forEach(L => {
     for (let i = 0; i < 12; i++) spots.push([rand(-44, 44), 1.85, L.z - 6 + rand(-1.5, 1.5), rand(0.35, 0.6)]);
@@ -1764,7 +1833,9 @@ function drawHud() {
   const w = WEAPONS[wpnIdx];
   const windArrow = wind.dir > 0 ? '→' : '←';
   const lines = [
-    'SCORE ' + S.score + ' · STOPPED ' + S.hits + ' · THROUGH ' + S.breaches,
+    gameMode === 'raiders'
+      ? 'SCORE ' + S.score + ' · STOPPED ' + S.hits + ' · THROUGH ' + S.breaches
+      : 'SCORE ' + S.score + ' · HITS ' + S.hits,
     w.name,
     'WIND ' + wind.mph.toFixed(0) + ' mph ' + windArrow + (muted ? ' · MUTED' : '') + (aimTrackingLost ? ' · TRACKING LOST' : '')
   ];
@@ -2032,6 +2103,14 @@ function showBanner(text, dur) {
 
 // ============================== game state + wind ==============================
 const S = { mode: 'menu', score: 0, hits: 0, breaches: 0, paused: false };
+// Game mode (Dec 4, 2026): 'range' = steel plates / movers / pop-ups /
+// balloons; 'raiders' = armored sentries closing on the lookout (the
+// live LONGSHOT-RAIDERS-20261121 gameplay). One target pool holds both
+// sets; only the active mode's set is visible, updated, and hittable.
+// The choice persists locally so the menu reopens on the last mode.
+let gameMode = 'range';
+try { const m = localStorage.getItem('longshot-vr:mode'); if (m === 'raiders' || m === 'range') gameMode = m; } catch (e) { /* storage unavailable — default stands */ }
+function modeTargetsActive(t) { return (t.kind === 'raider') === (gameMode === 'raiders'); }
 const wind = { mph: 5, dir: 1, nextT: 25 };
 // Gentle no-fail progression: the range gets livelier as hits accumulate —
 // wind range widens, movers quicken, pop-ups shorten. Endless, no fail
@@ -2042,16 +2121,25 @@ function moverSpeedMul() { return 1 + Math.min(0.6, S.hits * 0.004); } // 1× �
 function balloonRiseMul() { return 1 + Math.min(0.4, S.hits * 0.003); } // 1× → 1.4×
 function popupUpMul() { return Math.max(0.6, 1 - S.hits * 0.002); } // 1× → 0.6× up-time
 // Milestone banners (once each): the range tells the player it is heating up.
-const MILESTONES = [
-  { hits: 25, text: '25 RAIDERS STOPPED' },
-  { hits: 50, text: '50 RAIDERS STOPPED' },
-  { hits: 100, text: '100 RAIDERS STOPPED' },
-  { hits: 200, text: '200 HITS — FULL SEND' }
-];
+const MILESTONES = {
+  range: [
+    { hits: 25, text: 'SHARP SHOOTING — THE RANGE HEATS UP' },
+    { hits: 50, text: '50 HITS — WIND PICKING UP' },
+    { hits: 100, text: '100 HITS — MOVERS RUNNING FASTER' },
+    { hits: 200, text: '200 HITS — FULL SEND' }
+  ],
+  raiders: [
+    { hits: 25, text: '25 RAIDERS STOPPED' },
+    { hits: 50, text: '50 RAIDERS STOPPED' },
+    { hits: 100, text: '100 RAIDERS STOPPED' },
+    { hits: 200, text: '200 HITS — FULL SEND' }
+  ]
+};
 let milestoneIdx = 0;
 function checkMilestones() {
-  if (milestoneIdx < MILESTONES.length && S.hits >= MILESTONES[milestoneIdx].hits) {
-    showBanner(MILESTONES[milestoneIdx].text, 2.5);
+  const list = MILESTONES[gameMode];
+  if (milestoneIdx < list.length && S.hits >= list[milestoneIdx].hits) {
+    showBanner(list[milestoneIdx].text, 2.5);
     milestoneIdx++;
   }
 }
@@ -2065,11 +2153,178 @@ function rollWind() {
 drawScopeFace(); // first paint — wind + WEAPONS both exist from here on
 
 // ============================== targets (pooled, endless) ==============================
+// Every target faces the player and lives at a fixed lane distance. On a hit
+// it flashes, loses HP, and when HP hits zero it tips over (plates /
+// movers / pop-ups) or pops (balloons) — then respawns after a delay.
+// Nothing here ever ends the game: the range just keeps serving targets.
+// Brushed-steel plate face (Round 2): radial brush arcs, scuffs from
+// past hits, a worn painted center circle, darkened rim. One canvas,
+// two textures (sRGB color + linear roughness) — the painted center is
+// rougher than the bare steel, as it should be.
+function steelPlateCanvas() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#a8b2ba'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 420; i++) {
+    const r = rand(6, 128), a0 = rand(0, Math.PI * 2), span = rand(0.2, 1.2);
+    g.strokeStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.07)' : 'rgba(20,26,32,0.08)';
+    g.lineWidth = rand(0.5, 1.5);
+    g.beginPath(); g.arc(128, 128, r, a0, a0 + span); g.stroke();
+  }
+  for (let i = 0; i < 46; i++) {
+    g.strokeStyle = 'rgba(40,46,52,' + rand(0.1, 0.3) + ')';
+    g.lineWidth = rand(0.5, 2);
+    const x = rand(10, 246), y = rand(10, 246), a = rand(0, Math.PI * 2), l = rand(4, 18);
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); g.stroke();
+  }
+  g.fillStyle = 'rgba(240,240,235,0.92)';
+  g.beginPath(); g.arc(128, 128, 40, 0, Math.PI * 2); g.fill();
+  for (let i = 0; i < 260; i++) {
+    const a = rand(0, Math.PI * 2), r = rand(0, 40);
+    g.fillStyle = 'rgba(168,178,186,' + rand(0.3, 0.8) + ')';
+    g.fillRect(128 + Math.cos(a) * r, 128 + Math.sin(a) * r, rand(1, 3), rand(1, 3));
+  }
+  const rim = g.createRadialGradient(128, 128, 100, 128, 128, 128);
+  rim.addColorStop(0, 'rgba(0,0,0,0)'); rim.addColorStop(1, 'rgba(20,24,28,0.35)');
+  g.fillStyle = rim; g.fillRect(0, 0, 256, 256);
+  return c;
+}
+const plateCanvas = steelPlateCanvas();
+const plateTex = new THREE.CanvasTexture(plateCanvas); plateTex.colorSpace = THREE.SRGBColorSpace;
+const plateRoughTex = new THREE.CanvasTexture(plateCanvas); // linear: roughness data
+const steelMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: plateTex, roughnessMap: plateRoughTex, roughness: 1.0, metalness: 0.85 });
+const steelDark = new THREE.MeshStandardMaterial({ color: 0x5a636b, roughness: 0.5, metalness: 0.7 });
+// Shared balloon shading (Round 3, D-6): a soft radial highlight (upper
+// left) over a vertical falloff, multiplied by each balloon's lane color
+// — one grayscale texture for all five balloons. Balloons are now lit
+// MeshStandardMaterial (glossy, env-lit) instead of flat unlit color.
+function balloonShadeTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const vGrad = g.createLinearGradient(0, 0, 0, 128);
+  vGrad.addColorStop(0, '#ffffff'); vGrad.addColorStop(0.55, '#cfcfcf'); vGrad.addColorStop(1, '#8a8a8a');
+  g.fillStyle = vGrad; g.fillRect(0, 0, 128, 128);
+  const hl = g.createRadialGradient(44, 36, 4, 44, 36, 52);
+  hl.addColorStop(0, 'rgba(255,255,255,0.85)'); hl.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = hl; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const balloonShadeTex = balloonShadeTexture();
+function neonRing(radius, color) {
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(radius * 1.12, 0.06, 8, 32),
+    new THREE.MeshBasicMaterial({ color, fog: false })
+  );
+  return ring;
+}
 const targets = [];
+// Plate-stand transforms, collected during the target build and baked into
+// two InstancedMeshes below (28 legs + 14 bars): 42 meshes → 2 draw calls.
+// Stands stay in the world (not in the plate group) so plates can tip off
+// them when downed — that behavior is unchanged.
+const standLegXforms = [], standBarXforms = [];
+// Shared hit-flash material: a struck plate flashes bright for ~90 ms.
+// Swapped per target (body.material), restored by a tick-driven timer.
 const flashMat = new THREE.MeshStandardMaterial({
   color: 0xffffff, emissive: 0xffaa00, emissiveIntensity: 1.2, roughness: 0.3, metalness: 0.6
 });
-// Four pooled sentries share meshes and materials. The player holds the lookout.
+function addTarget(kind, x, y, z, r, hp, pts, laneColor) {
+  const group = new THREE.Group();
+  let body;
+  if (kind === 'balloon') {
+    body = new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14),
+      new THREE.MeshStandardMaterial({ color: laneColor, map: balloonShadeTex, roughness: 0.35, metalness: 0 }));
+    const knot = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.4, 6),
+      new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.9 }));
+    knot.position.y = -r - 0.2; group.add(knot);
+  } else {
+    body = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.18, 28), steelMat);
+    body.rotation.x = Math.PI / 2;
+    const ring = neonRing(r, laneColor); group.add(ring);
+    if (kind === 'mover') {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(26, 0.25, 0.25), steelDark);
+      rail.position.set(0, -r - 0.6, 0.4); group.add(rail);
+    }
+    if (kind === 'popup') {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.3, 2.4, 0.3), steelDark);
+      post.position.set(0, -r - 1.2, 0.3); group.add(post);
+    }
+  }
+  group.add(body);
+  if (kind === 'plate') {
+    // Static range stand: two legs + crossbar, left in the world (not the
+    // group) so the plate can tip off it when downed. All plates bottom
+    // out at y = 0, ground is at -1.6, so one 1.7-tall stand fits all.
+    // Transforms are collected here and baked into InstancedMeshes after
+    // all targets are built (42 meshes → 2 draw calls).
+    [-r * 0.6, r * 0.6].forEach(dx => { standLegXforms.push([x + dx, -0.75, z + 0.35]); });
+    standBarXforms.push([x, -0.05, z + 0.35, r * 1.5]);
+  }
+  group.position.set(x, y, z);
+  group.userData = { body, baseX: x, baseY: y, baseZ: z };
+  scene.add(group);
+  targets.push({
+    kind, group, body, x, y, z, r, hp, maxHp: hp, pts,
+    state: 'live', timer: 0, phase: rand(0, Math.PI * 2), speed: rand(0.5, 0.9),
+    downT: 0, upT: rand(2, 8),
+    swingAmp: 0, swingT: 1, flashT: 0, baseMat: body.material
+  });
+}
+// Static plates: 5 at 100, 5 at 300, 3 + 1 heavy at 600.
+[-16, -8, 0, 8, 16].forEach(x => addTarget('plate', x, 1.2, LANES[0].z, 1.2, 1, 10, LANES[0].color));
+[-20, -10, 0, 10, 20].forEach(x => addTarget('plate', x, 2.0, LANES[1].z, 2.0, 1, 25, LANES[1].color));
+[-22, 0, 22].forEach(x => addTarget('plate', x, 3.2, LANES[2].z, 3.2, 1, 50, LANES[2].color));
+addTarget('plate', 11, 4.0, LANES[2].z, 4.0, 3, 75, LANES[2].color);
+// Movers slide side-to-side at 300 yards.
+[-14, 0, 14].forEach(x => addTarget('mover', x, 2.0, LANES[1].z, 1.8, 2, 40, LANES[1].color));
+// Pop-ups hide behind the berms, then rise for a few seconds.
+[-12, 12].forEach(x => addTarget('popup', x, 0.4, LANES[0].z - 2, 1.5, 1, 30, LANES[0].color));
+[-16, 16].forEach(x => addTarget('popup', x, 0.4, LANES[1].z - 2, 2.0, 1, 35, LANES[1].color));
+// Balloons drift up through the lanes.
+const balloonColors = [0xff3df0, 0xffd319, 0x27e8ff, 0x2bff88, 0xff7e47];
+for (let i = 0; i < 5; i++) {
+  const lane = LANES[i % 3];
+  addTarget('balloon', rand(-24, 24), rand(2, 20), lane.z + rand(-8, 8), 1.6, 1, 25, balloonColors[i]);
+  targets[targets.length - 1].state = 'wait';
+  targets[targets.length - 1].timer = rand(1, 6);
+}
+// Bake the collected plate-stand transforms into two InstancedMeshes.
+// Legs share one geometry; bars share a unit-width box scaled per instance
+// (bar width = r × 1.5, which varies by plate). Static, set once at build.
+{
+  const legGeo = new THREE.BoxGeometry(0.18, 1.7, 0.18);
+  const legs = new THREE.InstancedMesh(legGeo, steelDark, standLegXforms.length);
+  standLegXforms.forEach((p, i) => {
+    _dummy.position.set(p[0], p[1], p[2]);
+    _dummy.rotation.set(0, 0, 0);
+    _dummy.scale.set(1, 1, 1);
+    _dummy.updateMatrix();
+    legs.setMatrixAt(i, _dummy.matrix);
+  });
+  legs.instanceMatrix.needsUpdate = true;
+  scene.add(legs);
+  const barGeo = new THREE.BoxGeometry(1, 0.18, 0.18);
+  const bars = new THREE.InstancedMesh(barGeo, steelDark, standBarXforms.length);
+  standBarXforms.forEach((p, i) => {
+    _dummy.position.set(p[0], p[1], p[2]);
+    _dummy.rotation.set(0, 0, 0);
+    _dummy.scale.set(p[3], 1, 1);
+    _dummy.updateMatrix();
+    bars.setMatrixAt(i, _dummy.matrix);
+  });
+  bars.instanceMatrix.needsUpdate = true;
+  scene.add(bars);
+}
+// Blob shadows under each plate-stand row (Round 3, D-3): one wide soft
+// ellipse per lane grounds all 14 stands for 3 draw calls. Widths follow
+// the plate spread per lane (100 yd: ±16 m, 300 yd: ±20 m, 600 yd: ±22 m).
+LANES.forEach((L, i) => addBlobShadow(0, L.z + 0.35, [36, 44, 48][i], 3));
+// Raiders mode (carried over from LONGSHOT-RAIDERS-20261121): four pooled
+// sentries share meshes and materials. The player holds the lookout.
+// They spawn down-range and walk at the perimeter; a breach just counts
+// and the sentry respawns — no fail state, same as the range. Built at
+// load alongside the range targets; only the active mode's set is
+// visible, updated, and hittable (modeTargetsActive).
 const armor = new THREE.MeshStandardMaterial({ color: 0x566473, roughness: 0.58, metalness: 0.5 });
 const joints = new THREE.MeshStandardMaterial({ color: 0x202631, roughness: 0.84 });
 const visor = new THREE.MeshBasicMaterial({ color: 0xff7038 });
@@ -2105,7 +2360,8 @@ function respawnTarget(t) {
   t.group.visible = true; t.group.rotation.x = 0; t.group.rotation.z = 0;
   t.swingAmp = 0; t.swingT = 1; t.flashT = 0;
   if (t.body.material !== t.baseMat) t.body.material = t.baseMat;
-  t.x = rand(-11, 11); t.z = rand(-33, -24); t.speed = rand(1.25, 1.85);
+  // Raiders re-enter down-range at a fresh lane and pace (RAIDERS build).
+  if (t.kind === 'raider') { t.x = rand(-11, 11); t.z = rand(-33, -24); t.speed = rand(1.25, 1.85); }
   t.group.position.set(t.x, t.y, t.z);
   if (t.kind === 'balloon') { t.group.position.y = rand(2, 8); t.group.position.x = rand(-24, 24); }
   if (t.kind === 'popup') { t.group.position.y = t.y - 3; t.state = 'wait'; t.timer = rand(3, 9); }
@@ -2323,6 +2579,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Shift') scopeMouse = true;
   if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') togglePause();
   if ((e.key === 'r' || e.key === 'R') && S.paused) resetScore();
+  if (e.key === 't' || e.key === 'T') setGameMode(gameMode === 'raiders' ? 'range' : 'raiders', true);
 });
 window.addEventListener('keyup', e => { if (e.key === 'Shift') scopeMouse = false; });
 
@@ -2332,12 +2589,12 @@ const _rayO = new THREE.Vector3(), _rayD = new THREE.Vector3(), _ctrlPos = new T
 // (one fresh object + two Vector3 clones per frame before). Callers use
 // the result within the same frame only (tick caches it; tryFire and the
 // aim dot read it before the next poll), so reuse is safe.
-const _xrOut = { fire: false, scope: false, cycle: false, aim: null, cycleEdge: false, pauseClick: false, muteClick: false };
+const _xrOut = { fire: false, scope: false, cycle: false, aim: null, cycleEdge: false, pauseClick: false, muteClick: false, modeClick: false };
 const _xrAim = { o: new THREE.Vector3(), d: new THREE.Vector3() };
 function pollXR() {
   const out = _xrOut;
   out.fire = false; out.scope = false; out.cycle = false; out.aim = null;
-  out.cycleEdge = false; out.pauseClick = false; out.muteClick = false;
+  out.cycleEdge = false; out.pauseClick = false; out.muteClick = false; out.modeClick = false;
   if (!renderer.xr.isPresenting) return out;
   const session = renderer.xr.getSession();
   if (!session) return out;
@@ -2384,7 +2641,12 @@ function pollXR() {
     }
     if (src.handedness === 'left' && stickClick) out.muteClick = true; // left stick click = mute
     if (squeeze > 0.5 || aBtn) out.scope = true;
-    if (bBtn) out.cycle = true;
+    // B (right controller, buttons[5]) cycles rifles; Y (left controller,
+    // buttons[5]) switches game mode. Scoped by hand: the old code read
+    // buttons[5] from both controllers, so Y also cycled — undocumented
+    // (the menu says B cycles), now Y is the mode switch.
+    if (src.handedness === 'right' && bBtn) out.cycle = true;
+    if (src.handedness === 'left' && bBtn) out.modeClick = true; // Y = switch mode
   }
   return out;
 }
@@ -2418,10 +2680,14 @@ function drawPauseFace() {
   g.font = 'bold 30px Arial'; g.fillStyle = '#7df9ff';
   g.fillText('Right stick click — resume', 352, 140);
   g.fillText('Left stick click — sound ' + (muted ? 'OFF' : 'ON'), 352, 188);
-  g.fillText('B — reset score (fresh range)', 352, 236);
+  g.fillText('B — reset score (fresh field)', 352, 236);
+  g.font = 'bold 26px Arial'; g.fillStyle = '#ffd319';
+  g.fillText('Mode: ' + (gameMode === 'raiders' ? 'RAIDERS' : 'RANGE') + ' — Y switches', 352, 276);
   g.font = 'bold 24px Arial'; g.fillStyle = '#d8b898';
-  g.fillText('Desktop: P resume · R reset · M mute', 352, 296);
-  g.fillText('Score ' + S.score + ' · Hits ' + S.hits, 352, 340);
+  g.fillText('Desktop: P resume · R reset · M mute · T mode', 352, 314);
+  g.fillText(gameMode === 'raiders'
+    ? 'Score ' + S.score + ' · Stopped ' + S.hits + ' · Through ' + S.breaches
+    : 'Score ' + S.score + ' · Hits ' + S.hits, 352, 352);
   pauseTex.needsUpdate = true;
 }
 function togglePause() {
@@ -2436,11 +2702,48 @@ function togglePause() {
 function resetScore() {
   if (!S.paused) return;
   S.score = 0; S.hits = 0; S.breaches = 0; milestoneIdx = 0;
-  targets.forEach(t => respawnTarget(t));
+  targets.forEach(t => { if (modeTargetsActive(t)) respawnTarget(t); else t.group.visible = false; });
   hudDirty = true;
   drawPauseFace();
-  showBanner('SCORE RESET — FRESH RANGE', 2);
+  showBanner(gameMode === 'raiders' ? 'SCORE RESET — FRESH DEFENSE' : 'SCORE RESET — FRESH RANGE', 2);
   pulseHaptics('right', 0.5, 60);
+}
+
+// ============================== game mode switch ==============================
+// Range <-> Raiders (Dec 4, 2026). Switching gives a fresh field for the
+// new mode (score resets, like resetScore) and hides the other set. Menu
+// text + button states follow; the choice persists locally. Menu copy is
+// verbatim from each original build.
+const MODE_TEXT = {
+  range: {
+    sub: 'An original VR mountain sniper range — endless targets, no fail state, ever',
+    desc: 'You hold a fixed firing position on a golden-hour mountain range. Steel plates at <b>100 / 300 / 600 yards</b>, sliding movers, pop-ups behind the berms, and drifting balloons — farther targets score more, and the wind pushes long shots sideways, so read the flags and compensate.',
+    small: 'Targets respawn endlessly and your score only ever climbs. There is no fail screen and no end — shoot as long as you like.'
+  },
+  raiders: {
+    sub: 'Mountain pass defense',
+    desc: 'Armored raiders are closing on your lookout. Point your controller and fire before they reach the perimeter. Each raider stopped earns 25 points.',
+    small: 'The HUD counts raiders stopped and perimeter breaches. Reinforcements arrive throughout the session.'
+  }
+};
+const modeBtns = [];
+function setGameMode(m, announce) {
+  if (m !== 'range' && m !== 'raiders') return;
+  gameMode = m;
+  try { localStorage.setItem('longshot-vr:mode', m); } catch (e) { /* storage unavailable */ }
+  targets.forEach(t => { if (modeTargetsActive(t)) respawnTarget(t); else t.group.visible = false; });
+  S.score = 0; S.hits = 0; S.breaches = 0; milestoneIdx = 0;
+  hudDirty = true;
+  const txt = MODE_TEXT[m];
+  const subEl = document.getElementById('modeSub');
+  const descEl = document.getElementById('modeDesc');
+  const smallEl = document.getElementById('modeSmall');
+  if (subEl) subEl.textContent = txt.sub;
+  if (descEl) descEl.innerHTML = txt.desc;
+  if (smallEl) smallEl.textContent = txt.small;
+  modeBtns.forEach(b => b.classList.toggle('sel', b.dataset.mode === m));
+  if (S.paused) drawPauseFace();
+  if (announce) { showBanner(m === 'raiders' ? 'RAIDERS MODE' : 'RANGE MODE', 1.6); pulseHaptics('right', 0.5, 60); }
 }
 
 // ============================== firing ==============================
@@ -2510,16 +2813,26 @@ function computeShot(o, d) {
   let bestT = null, bestDist = 1e9, nearPlaneT = Infinity;
   for (const t of targets) {
     if (t.state !== 'live') continue;
+    if (!modeTargetsActive(t)) continue; // only the active mode's set is hittable
     const tz = t.group.position.z;
     if (d.z >= -0.001) continue;
     const tt = (tz - o.z) / d.z;
     if (tt <= 0) continue;
     if (tt < nearPlaneT) nearPlaneT = tt;
     _hit.set(o.x + d.x * tt, o.y + d.y * tt, tz);
-    
-    const dx = _hit.x - t.group.position.x, dy = _hit.y - t.group.position.y;
-    if (Math.abs(dx) <= (dy > 0.68 ? 0.29 : 0.59) && dy >= -1.2 && dy <= 1.15 && tt < bestDist) {
-      bestDist = tt; bestT = t; _bestPoint.copy(_hit);
+    if (t.kind === 'raider') {
+      // Raiders build hit test: sentry silhouette box, no wind drift —
+      // they are close-range targets, the wind never moved these shots.
+      const dx = _hit.x - t.group.position.x, dy = _hit.y - t.group.position.y;
+      if (Math.abs(dx) <= (dy > 0.68 ? 0.29 : 0.59) && dy >= -1.2 && dy <= 1.15 && tt < bestDist) {
+        bestDist = tt; bestT = t; _bestPoint.copy(_hit);
+      }
+    } else {
+      _hit.x += windDriftAt(laneYdForZ(tz));
+      const dx = _hit.x - t.group.position.x, dy = _hit.y - t.group.position.y;
+      if (dx * dx + dy * dy <= t.r * t.r && tt < bestDist) {
+        bestDist = tt; bestT = t; _bestPoint.copy(_hit);
+      }
     }
   }
   if (bestT) {
@@ -2650,6 +2963,19 @@ WEAPONS.forEach((w, i) => {
   b.addEventListener('click', () => { startAudio(); selectWeapon(i); });
   wpnRow.appendChild(b);
 });
+// Mode picker (Range / Raiders). Own class (modeBtn), not wpnBtn —
+// selectWeapon toggles .sel across .wpnBtn by index.
+const modeRow = document.getElementById('modeRow');
+[['range', 'RANGE', 'Steel plates · movers · balloons'], ['raiders', 'RAIDERS', 'Stop the sentries']].forEach(([m, name, blurb]) => {
+  const b = document.createElement('button');
+  b.className = 'modeBtn';
+  b.dataset.mode = m;
+  b.innerHTML = '<b>' + name + '</b>' + blurb;
+  b.addEventListener('click', () => { startAudio(); setGameMode(m, true); });
+  modeRow.appendChild(b);
+  modeBtns.push(b);
+});
+setGameMode(gameMode, false); // sync menu text + field to the persisted mode
 const vrBtn = document.getElementById('vrBtn');
 const statusEl = document.getElementById('status');
 const panel = document.getElementById('panel');
@@ -2726,7 +3052,7 @@ vrBtn.addEventListener('click', async () => {
 // ============================== tick ==============================
 const clock = new THREE.Clock();
 let flagPhase = 0;
-let prevPauseClick = false, prevMuteClick = false;
+let prevPauseClick = false, prevMuteClick = false, prevModeClick = false;
 let perfTimer = 0;
 function tick() {
   const rawDt = clock.getDelta(); // UNCLAMPED — the ring buffer measures real frame time
@@ -2744,6 +3070,10 @@ function tick() {
     prevPauseClick = xr.pauseClick;
     if (xr.muteClick && !prevMuteClick) { startAudio(); setMuted(!muted); }
     prevMuteClick = xr.muteClick;
+    // Y switches Range <-> Raiders (edge; works while paused too — the
+    // pause face shows the mode line).
+    if (xr.modeClick && !prevModeClick) setGameMode(gameMode === 'raiders' ? 'range' : 'raiders', true);
+    prevModeClick = xr.modeClick;
     // While paused, B resets the score instead of cycling rifles.
     if (S.paused) {
       if (xr.cycle && !prevCycle) resetScore();
@@ -2788,6 +3118,7 @@ function tick() {
     }
     // Targets: movers slide, balloons rise, pop-ups cycle, downed ones respawn.
     for (const tg of targets) {
+      if (!modeTargetsActive(tg)) continue; // inactive mode's set stays frozen + hidden
       if (tg.state === 'wait') {
         tg.timer -= dt;
         if (tg.timer <= 0) respawnTarget(tg);
@@ -2799,16 +3130,36 @@ function tick() {
         else tg.group.rotation.x = Math.min(1.4, tg.group.rotation.x + dt * 6);
         continue;
       }
-      const pos = tg.group.position;
-      pos.z += tg.speed * dt;
-      tg.phase += dt * tg.speed * 4;
-      pos.x = tg.x * Math.min(1, -pos.z / -tg.z) + 0.45 * Math.sin(tg.phase * 0.35);
-      pos.y = tg.y + 0.05 * Math.abs(Math.sin(tg.phase));
-      tg.limbs.forEach((limb, i) => { limb.rotation.x = Math.sin(tg.phase) * (i === 0 || i === 3 ? 0.52 : -0.52); });
-      if (pos.z >= -3.5) {
-        S.breaches++; hudDirty = true; showBanner('PERIMETER BREACHED', 1.4);
-        tg.group.visible = false; tg.state = 'wait'; tg.timer = 2;
-        continue;
+      if (tg.kind === 'raider') {
+        // Raiders build: sentries walk at the lookout, limbs swinging;
+        // reaching the perimeter counts a breach and respawns the sentry
+        // (no fail state — the defense just keeps going).
+        const pos = tg.group.position;
+        pos.z += tg.speed * dt;
+        tg.phase += dt * tg.speed * 4;
+        pos.x = tg.x * Math.min(1, -pos.z / -tg.z) + 0.45 * Math.sin(tg.phase * 0.35);
+        pos.y = tg.y + 0.05 * Math.abs(Math.sin(tg.phase));
+        tg.limbs.forEach((limb, i) => { limb.rotation.x = Math.sin(tg.phase) * (i === 0 || i === 3 ? 0.52 : -0.52); });
+        if (pos.z >= -3.5) {
+          S.breaches++; hudDirty = true; showBanner('PERIMETER BREACHED', 1.4);
+          tg.group.visible = false; tg.state = 'wait'; tg.timer = 2;
+          continue;
+        }
+      } else if (tg.kind === 'mover') {
+        // Phase is INTEGRATED (not t × speed): the progression multiplier
+        // grows with hits, and scaling t directly would teleport movers.
+        tg.phase += dt * tg.speed * moverSpeedMul();
+        tg.group.position.x = tg.x + Math.sin(tg.phase) * 12;
+      } else if (tg.kind === 'balloon') {
+        tg.group.position.y += dt * 1.1 * balloonRiseMul();
+        tg.group.position.x += wind.dir * wind.mph * 0.02 * dt;
+        if (tg.group.position.y > 42) { tg.state = 'wait'; tg.timer = rand(1, 4); tg.group.visible = false; }
+      } else if (tg.kind === 'popup') {
+        if (tg.group.position.y < tg.y) tg.group.position.y = Math.min(tg.y, tg.group.position.y + dt * 4);
+        else {
+          tg.upT -= dt;
+          if (tg.upT <= 0) { tg.state = 'wait'; tg.timer = rand(3, 9); tg.group.position.y = tg.y - 3; tg.upT = rand(3, 5) * popupUpMul(); }
+        }
       }
       // Plate swing: decaying side-to-side rock after a hit (rotation.z —
       // rotation.x belongs to the downed tip-over). Hit flash restores the
